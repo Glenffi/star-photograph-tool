@@ -146,28 +146,12 @@ int main(int argc, char* argv[]) {
         {"正在下载 Nebulens %1...", "Downloading Nebulens %1..."},
         {"选择", "Select", "Toolbar"},
         {"选择", "Select"},
-        {"冲印单", "Print Order"},
-        {"高级暗房", "Advanced Darkroom"},
-        {"成品", "Product"},
-        {"保存", "Save"},
-        {"核对素材", "Review Assets"},
-        {"交付设置", "Delivery Settings"},
-        {"一组延时照片", "A Timelapse Sequence"},
-        {"冲印回执", "Print Receipt"},
-        {"实际保存位置", "Saved To"},
-        {"%1 张成品", "%1 saved"},
-        {"返回冲印单", "Back to Order"},
-        {"导入文件夹", "Import Folder"},
-        {"选择目录…", "Choose Folder…"},
-        {"打开目录", "Open Folder"},
-        {"无法打开成品位置：%1", "Unable to open the saved output location: %1"},
-        {"纸面光影", "Paper Lighting"},
-        {"柔光", "Soft Light"},
-        {"流光", "Light Sweep"},
-        {"静止", "Still"},
-        {"已遵循系统的减弱动态效果设置", "Follows your system's Reduce Motion setting"},
-        {"校准详情", "Calibration Details"},
-        {"PNG 8-bit (预览)", "PNG 8-bit (Preview)"},
+        {"单张精修", "Single Frame"},
+        {"银河星景", "Nightscape"},
+        {"深空天体", "Deep Sky"},
+        {"天地分离", "Sky & Ground"},
+        {"星轨合成", "Star Trails"},
+        {"延时序列", "Timelapse"},
         {"无法读取延时序列的磁盘可用空间：%1",
          "Could not check available disk space for the timelapse sequence: %1"},
         {"临时卷和输出卷相同，磁盘空间不足：RAW 缓存与 %1 序列共需约 %2，当前可用 %3。",
@@ -178,8 +162,6 @@ int main(int argc, char* argv[]) {
          "Not enough space on the output volume: the %1 sequence needs about %2; %3 available."},
         {"对齐后共同有效区域不足，无法堆栈。请移除偏移过大的帧后重试。",
          "The common valid region after alignment is too small to stack. Remove frames with large shifts and try again."},
-        {"\n• ", "\n• "},
-        {"%1\n%2 · %3 MB", "%1\n%2 · %3 MB"},
     };
     for (const auto& sample : samples) {
         checkTranslation(QCoreApplication::translate(sample.context, sample.source),
@@ -191,9 +173,9 @@ int main(int argc, char* argv[]) {
               QString::fromUtf8("/星炼/Output"),
           "The legacy output path must remain unchanged in the English QM");
     app.removeTranslator(&translator);
-    check(QCoreApplication::translate("Nebulens", "冲印回执") ==
-              QString::fromUtf8("冲印回执"),
-          "Print order copy should remain Chinese without the English translator");
+    check(QCoreApplication::translate("Nebulens", "银河星景") ==
+              QString::fromUtf8("银河星景"),
+          "The scene selector should remain Chinese without the English translator");
 
     std::cout << "Localization catalog tests passed\n";
     return 0;

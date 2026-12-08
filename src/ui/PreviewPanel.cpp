@@ -79,6 +79,7 @@ void PreviewPanel::setupUI() {
 
     m_canvasHost = new QWidget(this);
     m_canvasHost->setObjectName("previewCanvas");
+    m_canvasHost->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kCanvas);
     m_canvasHost->installEventFilter(this);
 
     setupEmptyState();
@@ -95,6 +96,7 @@ void PreviewPanel::setupUI() {
     setupBottomBar();
     m_resultSummary = new QWidget(m_canvasHost);
     m_resultSummary->setObjectName(QStringLiteral("resultSummaryOverlay"));
+    m_resultSummary->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kOverlay);
     m_resultSummary->setAttribute(Qt::WA_StyledBackground);
     auto* summaryLayout = new QVBoxLayout(m_resultSummary);
     summaryLayout->setContentsMargins(12, 8, 12, 8);
@@ -120,6 +122,7 @@ void PreviewPanel::setupUI() {
 void PreviewPanel::setupTopBar() {
     m_topBar = new QWidget(m_canvasHost);
     m_topBar->setObjectName("previewFloatingToolbar");
+    m_topBar->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kOverlay);
     m_topBar->setAttribute(Qt::WA_StyledBackground);
     m_topBar->setVisible(false);
 
@@ -207,6 +210,7 @@ void PreviewPanel::setupTopBar() {
     // 蒙版编辑工具在主浮层下独立排列，避免窄画布时挤压缩放控件。
     m_maskEditControls = new QWidget(m_canvasHost);
     m_maskEditControls->setObjectName("previewMaskToolbar");
+    m_maskEditControls->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kOverlay);
     m_maskEditControls->setAttribute(Qt::WA_StyledBackground);
     auto* maskLayout = new QHBoxLayout(m_maskEditControls);
     maskLayout->setContentsMargins(4, 2, 4, 2);
@@ -286,6 +290,7 @@ void PreviewPanel::setupTopBar() {
 
     // 有真实的堆栈前预览后才显示三个比较模式。
     m_compareControl = new QWidget(m_topBar);
+    m_compareControl->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kRaised);
     auto* compareLayout = new QHBoxLayout(m_compareControl);
     compareLayout->setContentsMargins(0, 0, 0, 0);
     compareLayout->setSpacing(0);
@@ -337,6 +342,7 @@ void PreviewPanel::setupTopBar() {
 void PreviewPanel::setupEmptyState() {
     m_emptyState = new QWidget(m_canvasHost);
     m_emptyState->setObjectName(QStringLiteral("previewEmptyState"));
+    m_emptyState->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kCanvas);
     auto* emptyLayout = new QVBoxLayout(m_emptyState);
     emptyLayout->setSpacing(12);
     emptyLayout->setAlignment(Qt::AlignCenter);
@@ -407,6 +413,7 @@ void PreviewPanel::setupImageView() {
 void PreviewPanel::setupBottomBar() {
     m_bottomBar = new QWidget(m_canvasHost);
     m_bottomBar->setObjectName("previewInfoOverlay");
+    m_bottomBar->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kOverlay);
     m_bottomBar->setAttribute(Qt::WA_StyledBackground);
     m_bottomBar->setFixedHeight(26);
     m_bottomBar->setVisible(false);
@@ -529,7 +536,6 @@ bool PreviewPanel::beginContentSwitch(const QString& contentKey) {
     const QString key = contentKey.trimmed();
     const bool sameContent = !key.isEmpty() && key == m_currentContentKey;
     saveCurrentViewState();
-    m_sourceExposureProof = {};
     ++m_viewRestoreGeneration;
     m_currentContentKey = key;
     m_pendingViewState = key.isEmpty()
@@ -958,7 +964,6 @@ void PreviewPanel::clearImage() {
     m_maskOverlay = QImage();
     m_maskOverlayVisible = false;
     m_currentImage = QImage();
-    m_sourceExposureProof = {};
     m_resultLabel.clear();
     m_beforeImage = QImage();
     m_afterImage = QImage();
@@ -1012,34 +1017,8 @@ void PreviewPanel::setResultLabel(const QString& label) {
     updateZoomDisplay();
 }
 
-void PreviewPanel::setSourceExposureProof(const QImage& source,
-                                          const QImage& mapped,
-                                          const QString& label) {
-    if (!mapped.isNull() &&
-        (m_showingResult || hasComparison() || source.isNull() ||
-         source.cacheKey() != m_currentImage.cacheKey() ||
-         mapped.size() != source.size())) {
-        return;
-    }
-    const qint64 previousDisplayKey = displayedImage().cacheKey();
-    if (mapped.isNull()) {
-        if (m_sourceExposureProof.mapped.isNull()) return;
-        m_sourceExposureProof = {};
-    } else {
-        if (m_sourceExposureProof.sourceCacheKey == source.cacheKey() &&
-            m_sourceExposureProof.mapped.cacheKey() == mapped.cacheKey() &&
-            m_sourceExposureProof.label == label) {
-            return;
-        }
-        m_sourceExposureProof = {source.cacheKey(), mapped, label};
-    }
-    if (displayedImage().cacheKey() != previousDisplayKey) updateImageDisplay();
-    if (updatePreviewStateLabel()) positionCanvasOverlays();
-}
-
 bool PreviewPanel::updatePreviewStateLabel() {
-    const QString label = m_showingResult ? m_resultLabel
-        : hasSourceExposureProof() ? m_sourceExposureProof.label : QString();
+    const QString label = m_showingResult ? m_resultLabel : QString();
     const bool textChanged = m_resultStateLabel->text() != label;
     const bool visibilityChanged = m_resultStateLabel->isHidden() != label.isEmpty();
     if (textChanged) {
@@ -1318,8 +1297,7 @@ void PreviewPanel::applyZoom() {
 bool PreviewPanel::imageSampleAt(const QPoint& labelPosition,
                                  const QImage*& image,
                                  int& x, int& y) const {
-    // The exposure proof is a display transform, not a new source sample.
-    const QImage& displayed = hasSourceExposureProof() ? m_currentImage : displayedImage();
+    const QImage& displayed = displayedImage();
     if (displayed.isNull()) return false;
 
     const int paneWidth = std::max(1, qRound(displayed.width() * m_zoom));
@@ -1360,15 +1338,9 @@ double PreviewPanel::maximumSafeZoom() const {
     return std::clamp(std::sqrt(maxRenderedPixels / std::max(1.0, pixels)), 1.0, 8.0);
 }
 
-bool PreviewPanel::hasSourceExposureProof() const {
-    return !m_showingResult && !hasComparison() && !m_sourceExposureProof.mapped.isNull() &&
-        m_sourceExposureProof.sourceCacheKey == m_currentImage.cacheKey();
-}
-
 const QImage& PreviewPanel::displayedImage() const {
     if (m_viewMode == 0 && hasComparison()) return m_beforeImage;
     if ((m_viewMode == 1 || m_viewMode == 2) && hasComparison()) return m_afterImage;
-    if (hasSourceExposureProof()) return m_sourceExposureProof.mapped;
     return m_currentImage;
 }
 
@@ -1693,7 +1665,6 @@ void PreviewPanel::setComparisonImages(const QImage& before, const QImage& after
         return;
     }
     const bool replacingExistingComparison = hasComparison();
-    m_sourceExposureProof = {};
     m_beforeImage = before;
     m_afterImage = after;
     invalidateComparisonRenderCache();

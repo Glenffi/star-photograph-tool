@@ -35,7 +35,6 @@ void check(bool condition, const char* message) {
 }
 
 using Phase = ProcessingWorker::Phase;
-using Outcome = FrameReceipt::Outcome;
 constexpr int kDngWidth = 512;
 constexpr int kDngHeight = 384;
 
@@ -176,22 +175,6 @@ bool waitForProcessing(ProcessingWorker& worker) {
     return false;
 }
 
-void checkUsedReceipt(const ProcessingWorker& worker, const QStringList& order,
-                      int referenceIndex, bool sequence) {
-    const FrameReceipt receipt = worker.frameReceipt(order, {});
-    check(receipt.rows.size() == order.size() && receipt.sequence == sequence &&
-              receipt.deliverables == (sequence ? order.size() : 1) &&
-              receipt.usedCount() == order.size() && receipt.submittedCount() == order.size() &&
-              receipt.skippedCount() == 0 && receipt.manualCount() == 0,
-          "A wholly successful job should have exactly its adopted sources and written deliverables");
-    for (qsizetype i = 0; i < receipt.rows.size() && i < order.size(); ++i) {
-        const auto& row = receipt.rows.at(i);
-        check(row.sourcePath == order.at(i) && row.outcome == Outcome::Used &&
-                  row.reference == (i == referenceIndex) && row.outputNumber == (sequence ? i + 1 : 0),
-              "Receipt must bind the exact source, reference and number in worker order");
-    }
-}
-
 void testTimelapseDiskBudget() {
     using Estimator = ProcessingMemoryEstimator;
     using Shortfall = Estimator::TimelapseDiskBudget::Shortfall;
@@ -254,11 +237,6 @@ void testPortraitStarTrails() {
               "Both portrait orientations should produce three-frame vertical star trails");
         check(worker.orderedFilePaths() == ordered && worker.selectedReferenceFrame() == ordered[0],
               "Star-trail accessor and reference should follow capture order");
-        checkUsedReceipt(worker, ordered, 0, false);
-        for (const auto& row : worker.frameReceipt(ordered, {}).rows) {
-            check(row.detectedStars == -1 && row.qualityScore == -1.0 && row.reasonCodes.isEmpty(),
-                  "Star-trail accumulation should not invent optional alignment or quality diagnostics");
-        }
         check(phases == std::vector<Phase>{Phase::Preparation, Phase::Stacking,
                                           Phase::Adjustment, Phase::Output},
               "Star trails should skip alignment and emit queued finishing and export phases");
@@ -330,26 +308,23 @@ void testSmallCommonIntersection() {
               worker.outputFile().isEmpty() && worker.takeStackedData().empty() &&
               phases == std::vector<Phase>{Phase::Preparation, Phase::Alignment},
           "A rejected common crop must stop before stacking or export");
-    check(worker.frameReceipt(files, {}).rows.isEmpty(),
-          "Accepted pairwise alignments are not a successful receipt if the shared crop fails");
-
     phases.clear();
     ProcessingWorker pair({files[1], files[2]}, files[1], params);
     recordPhases(pair, phases);
     pair.start();
     if (!waitForProcessing(pair)) return;
     check(pair.errorString().isEmpty() && pair.cropOffsetX() > 0 &&
+              pair.outputFrameCount() == 2 && pair.selectedReferenceFrame() == files[1] &&
               pair.stackedWidth() >= kDngWidth / 2 && pair.stackedWidth() < kDngWidth &&
               QFileInfo::exists(pair.outputFile()) &&
               phases == std::vector<Phase>{Phase::Preparation, Phase::Alignment,
                   Phase::Stacking, Phase::Adjustment, Phase::Output},
           "A valid common region should still crop and export through all phases");
-    checkUsedReceipt(pair, {files[1], files[2]}, 0, false);
 }
 
-void testSingleFrameReceipt() {
+void testSingleFrameUsesSelectedSource() {
     QTemporaryDir temporary;
-    check(temporary.isValid(), "Single-frame receipt needs a writable directory");
+    check(temporary.isValid(), "Single-frame processing needs a writable directory");
     if (!temporary.isValid()) return;
 
     const QString original = temporary.filePath("same.dng");
@@ -361,72 +336,60 @@ void testSingleFrameReceipt() {
     if (!fixturesReady) return;
 
     QString selected = original;
-    QString multipleEntry;
 #ifdef Q_OS_UNIX
     selected = temporary.filePath("first-link/same.dng");
-    multipleEntry = temporary.filePath("second-link/same.dng");
-    const QDir root(temporary.path());
-    const bool linksReady = root.mkdir("first-link") && root.mkdir("second-link") &&
-        QFile::link(original, selected) && QFile::link(original, multipleEntry);
-    check(linksReady, "Two distinct project links should point at the same physical RAW");
-    if (!linksReady) return;
+    const bool linked = QDir(temporary.path()).mkdir("first-link") &&
+        QFile::link(original, selected);
+    check(linked, "The selected RAW should also be usable via a symlink");
+    if (!linked) return;
 #endif
-    const QString unsubmitted = temporary.filePath("never-read.dng");
-    const QString excluded = temporary.filePath("manual.dng");
-    QStringList liveProject{otherWithSameName, selected, excluded, unsubmitted};
-    if (!multipleEntry.isEmpty()) liveProject.append(multipleEntry);
-    const QStringList projectSnapshot = liveProject;
-    QStringList liveExclusions{excluded};
-    const QStringList exclusionSnapshot = liveExclusions;
+    RawImageLoader loader;
+    RawImageLoader::ImageData source;
+    const bool decoded = loader.loadRaw(original, source);
+    check(decoded, "The selected RAW must decode independently of the processing job");
+    if (!decoded) return;
 
     ProcessingWorker::Params params;
     params.singleFrameMode = true;
     params.autoLensChromaticAberration = false;
+    params.basicAdjustments.exposureTenths = 10;
     params.outputPath = temporary.filePath("output");
-    ProcessingWorker worker({selected, unsubmitted}, otherWithSameName, params);
-    check(worker.frameReceipt(projectSnapshot, exclusionSnapshot).rows.isEmpty(),
-          "An unstarted worker must not publish a receipt");
-    bool prematureReceiptChecked = false;
-    QObject::connect(&worker, &ProcessingWorker::progress, &worker, [&](int value) {
-        if (value != 100) return;
-        prematureReceiptChecked = true;
-        check(worker.frameReceipt(projectSnapshot, exclusionSnapshot).rows.isEmpty(),
-              "Even committed image output must wait for the worker to finish before publishing the receipt");
-    }, Qt::DirectConnection);
+    ProcessingWorker worker({selected, otherWithSameName, temporary.filePath("never-read.dng")},
+                            otherWithSameName, params);
     worker.start();
-    liveProject = {unsubmitted};
-    liveExclusions = {selected};
     if (!waitForProcessing(worker)) return;
 
-    const auto receipt = worker.frameReceipt(projectSnapshot, exclusionSnapshot);
-    check(prematureReceiptChecked && worker.errorString().isEmpty() &&
-              QFileInfo::exists(worker.outputFile()) && receipt.deliverables == 1 &&
-              !receipt.sequence && receipt.submittedCount() == 1 && receipt.usedCount() == 1 &&
-              receipt.skippedCount() == 0 && receipt.manualCount() == 1,
-          "Single refinement only submits the actual source and keeps launch-time exclusions outside skips");
-    QStringList expected{selected, otherWithSameName, excluded, unsubmitted};
-    if (!multipleEntry.isEmpty()) expected.append(multipleEntry);
-    check(receipt.rows.size() == expected.size(), "Single receipt should list every project entry exactly once");
-    for (qsizetype i = 0; i < receipt.rows.size() && i < expected.size(); ++i) {
-        const auto& row = receipt.rows.at(i);
-        check(row.sourcePath == expected.at(i) && row.reference == (i == 0) && row.outputNumber == 0 &&
-                  row.outcome == (i == 0 ? Outcome::Used : i == 2 ? Outcome::ManualExcluded : Outcome::NotSubmitted) &&
-                  row.detectedStars == -1 && row.qualityScore == -1.0 && row.reasonCodes.isEmpty(),
-              "Single receipt must preserve distinct paths, project order for leftovers, and unknown diagnostics");
-    }
+    check(worker.errorString().isEmpty() && worker.outputFrameCount() == 1 &&
+              worker.selectedReferenceIndex() == 0 && worker.selectedReferenceFrame() == selected,
+          "Single refinement must use the selected source, not a different reference with the same basename");
+    check(worker.quickPreviewWidth() == source.width && worker.quickPreviewHeight() == source.height &&
+              worker.takeQuickPreviewSource() == source.data &&
+              worker.takeBeforePreview().size() == QSize(source.width, source.height),
+          "Comparison and quick adjustment must retain the selected source before finishing");
+    std::vector<uint16_t> exported;
+    int width = 0;
+    int height = 0;
+    const size_t groundSample = (350 * kDngWidth + 40) * 3 + 1;
+    check(ImageExporter::loadTiffRgb16(worker.outputFile(), exported, width, height) &&
+              width == source.width && height == source.height &&
+              exported == worker.takeStackedData() && exported.size() > groundSample &&
+              source.data.size() > groundSample && exported[groundSample] > source.data[groundSample],
+          "The adjusted TIFF must match the result pixels and make the exposure change visible");
 
     params.outputPath = original; // A decoded file exists here, not an output directory.
     ProcessingWorker failed({selected}, {}, params);
     failed.start();
     if (!waitForProcessing(failed)) return;
-    check(!failed.errorString().isEmpty() && failed.outputFrameCount() == 1 &&
-              failed.frameReceipt(projectSnapshot, exclusionSnapshot).rows.isEmpty(),
-          "Successful decode and a legacy frame count are not enough when single output could not be written");
+    RawImageLoader::ImageData survivingSource;
+    check(!failed.errorString().isEmpty() && failed.outputFile().isEmpty() &&
+              failed.takeStackedData().empty() && loader.loadRaw(original, survivingSource) &&
+              survivingSource.data == source.data,
+          "An invalid output directory must leave the RAW unchanged and publish no result");
 }
 
-void testStackReceiptSkips() {
+void testStackQualityRejectionAndSkips() {
     QTemporaryDir temporary;
-    check(temporary.isValid(), "Stack receipt needs a writable directory");
+    check(temporary.isValid(), "Stack filtering needs a writable directory");
     if (!temporary.isValid()) return;
     // The quality pass detects stars on half-size RAW previews.
     const auto good = makeSyntheticSequence(QDir(temporary.path()), ORIENTATION_TOPLEFT,
@@ -455,7 +418,6 @@ void testStackReceiptSkips() {
     }, Qt::DirectConnection);
     worker.start();
     if (!waitForProcessing(worker)) return;
-    const auto receipt = worker.frameReceipt(files, {});
     if (worker.qualityRejectedFiles() != QStringList{outlier}) {
         for (const auto& metrics : worker.frameQualityMetrics()) {
             std::cerr << "Quality fixture: valid=" << metrics.valid << ", stars=" << metrics.usableStars
@@ -463,36 +425,25 @@ void testStackReceiptSkips() {
         }
     }
     check(movedRaw && worker.errorString().isEmpty() && QFileInfo::exists(worker.outputFile()) &&
-              receipt.deliverables == 1 && receipt.rows.size() == files.size() &&
-              receipt.submittedCount() == 7 && receipt.usedCount() == 3 && receipt.skippedCount() == 4 &&
-              worker.qualityRejectedFiles() == QStringList{outlier} && worker.skippedFrames().size() == 3,
-          "Stack should count quality rejection once alongside the real RAW, detection and alignment skips");
-    if (receipt.rows.size() != files.size()) return;
-
-    const std::array<Outcome, 7> outcomes{Outcome::AlignmentFailed, Outcome::Used,
-        Outcome::RawLoadFailed, Outcome::Used, Outcome::QualityRejected, Outcome::NoStars, Outcome::Used};
-    for (qsizetype i = 0; i < files.size(); ++i) {
-        const auto& row = receipt.rows.at(i);
-        check(row.sourcePath == files.at(i) && row.outcome == outcomes[static_cast<size_t>(i)] &&
-                  row.reference == (i == 3) && row.outputNumber == 0,
-              "Stack statuses and the selected reference must stay on their own input rows");
-    }
-    check(receipt.rows.at(0).reasonCodes == QStringList{"no-fit-model"} && receipt.rows.at(0).detectedStars == 1 &&
-              receipt.rows.at(2).reasonCodes == QStringList{"raw-decode-failed"} && receipt.rows.at(2).detectedStars == -1 &&
-              receipt.rows.at(3).detectedStars > 0 &&
-              receipt.rows.at(4).reasonCodes == QStringList{"quality-outlier"} && receipt.rows.at(4).detectedStars == -1 &&
-              receipt.rows.at(5).reasonCodes == QStringList{"no-alignment-stars"} && receipt.rows.at(5).detectedStars == 0,
-          "Only formal detection counts belong in the receipt; skip reasons must reflect the failed stage");
+              worker.outputFrameCount() == 3 && worker.qualityRejectedFiles() == QStringList{outlier} &&
+              worker.orderedFilePaths() == files && worker.selectedReferenceFrame() == good[1],
+          "The stack must use only the three usable frames and retain the chosen reference");
+    const auto& skipped = worker.skippedFrames();
+    check(skipped.size() == 3 &&
+              skipped[0].filePath == few && skipped[0].stage == "alignment" &&
+              skipped[0].detectedStars == 1 && !skipped[0].affineEvaluated && !skipped[0].homographyEvaluated &&
+              skipped[1].filePath == unreadable && skipped[1].stage == "raw-load" &&
+              skipped[2].filePath == blank && skipped[2].stage == "star-detection",
+          "A quality rejection must be distinct from RAW, star detection and alignment failures");
     const auto& quality = worker.frameQualityMetrics();
     check(quality.size() == 7 && quality[4].valid && quality[4].detectedStars > 0 &&
-              receipt.rows.at(4).qualityScore == quality[4].score && receipt.rows.at(4).qualityScore < 0.0 &&
-              receipt.rows.at(5).qualityScore == -1.0,
-          "Quality rejection should preserve the measured score without borrowing its preview star count");
+              quality[4].score < 0.0 && !quality[5].valid,
+          "The measured quality outlier and the starless frame must have independent metrics");
 }
 
-void testSkyGroundReceipt() {
+void testSkyGroundUsesReferenceMask() {
     QTemporaryDir temporary;
-    check(temporary.isValid(), "Sky-ground receipt needs a writable directory");
+    check(temporary.isValid(), "Sky-ground processing needs a writable directory");
     if (!temporary.isValid()) return;
     const auto good = makeSyntheticSequence(QDir(temporary.path()), ORIENTATION_TOPLEFT, {-2, 0, 2});
     check(good.size() == 3, "Sky-ground Light fixtures should be generated");
@@ -514,14 +465,25 @@ void testSkyGroundReceipt() {
     worker.start();
     if (!waitForProcessing(worker)) return;
     check(worker.errorString().isEmpty() && worker.skyGroundMaskSource() == "guided-preview" &&
+              worker.selectedReferenceFrame() == good[1] && worker.outputFrameCount() == 3 &&
               QFileInfo::exists(worker.outputFile()),
           "Sky-ground stack should actually finish using the reference-bound edited mask");
-    checkUsedReceipt(worker, files, 2, false);
+    const auto quickMask = worker.takeQuickPreviewMask();
+    check(!quickMask.empty() &&
+              quickMask.size() == static_cast<size_t>(worker.quickPreviewWidth()) * worker.quickPreviewHeight() &&
+              quickMask.front() == 255 && quickMask.back() == 0,
+          "The quick adjustment cache must keep the edited sky and foreground in result coordinates");
+
+    ProcessingWorker mismatched(files, good[0], params);
+    mismatched.start();
+    if (!waitForProcessing(mismatched)) return;
+    check(!mismatched.errorString().isEmpty() && mismatched.outputFile().isEmpty(),
+          "Changing the reference must not silently apply an edited mask from another source");
 }
 
-void testDeepSkyReceipt() {
+void testDeepSkyCalibratesAndExports() {
     QTemporaryDir temporary;
-    check(temporary.isValid(), "Deep-sky receipt needs a writable directory");
+    check(temporary.isValid(), "Deep-sky processing needs a writable directory");
     if (!temporary.isValid()) return;
     const QString first = temporary.filePath("light-one.dng");
     const QString second = temporary.filePath("light-two.dng");
@@ -560,9 +522,9 @@ void testDeepSkyReceipt() {
     worker.start();
     if (!waitForProcessing(worker)) return;
     check(worker.errorString().isEmpty() && worker.calibratedLightFrameCount() == 2 &&
+              worker.outputFrameCount() == 2 && worker.selectedReferenceFrame() == first &&
               QFileInfo::exists(worker.outputFile()),
           "Deep sky must actually calibrate and export with the synthetic masters");
-    checkUsedReceipt(worker, lights, 1, false);
 }
 
 void testConcurrentTimelapseOutputs() {
@@ -630,11 +592,6 @@ void testConcurrentTimelapseOutputs() {
         check(worker->orderedFilePaths() == ordered && worker->selectedReferenceIndex() == 1 &&
                   worker->selectedReferenceFrame() == ordered[1],
               "Ordered input, reference index and reference file should identify the same frames");
-        checkUsedReceipt(*worker, ordered, 1, true);
-        const auto receipt = worker->frameReceipt(input, {});
-        check(receipt.rows.size() == 3 && receipt.rows.at(2).detectedStars == 0 &&
-                  receipt.rows.at(2).outcome == Outcome::Used && receipt.rows.at(2).reasonCodes.isEmpty(),
-              "A skipped neighbor transform is not a skipped source if its own output was written");
         if (worker->outputFile().isEmpty()) continue;
         const QDir output(worker->outputFile());
         const QString extension = worker == &tiff ? ".tiff" : ".png";
@@ -643,6 +600,16 @@ void testConcurrentTimelapseOutputs() {
                   "0003_B_late_denoised" + extension},
               "Each exclusive sequence directory should contain only its chronologically numbered frames");
     }
+    RawImageLoader loader;
+    RawImageLoader::ImageData starless;
+    std::vector<uint16_t> exported;
+    int width = 0;
+    int height = 0;
+    check(!tiff.outputFile().isEmpty() && loader.loadRaw(ordered[2], starless) &&
+              ImageExporter::loadTiffRgb16(QDir(tiff.outputFile()).filePath("0003_B_late_denoised.tiff"),
+                                          exported, width, height) &&
+              width == starless.width && height == starless.height && exported == starless.data,
+          "A target without aligned neighbors must still deliver its own pixels");
 
     ProcessingWorker cancelled(input, {}, params);
     QObject::connect(&cancelled, &ProcessingWorker::phaseChanged, &cancelled,
@@ -651,11 +618,9 @@ void testConcurrentTimelapseOutputs() {
                      }, Qt::DirectConnection);
     cancelled.start();
     if (!waitForProcessing(cancelled)) return;
-    check(cancelled.wasCancelled() && cancelled.outputFile().isEmpty() &&
+    check(cancelled.wasCancelled() && cancelled.outputFrameCount() == 0 && cancelled.outputFile().isEmpty() &&
               QDir(params.outputPath).entryList(QDir::Dirs | QDir::NoDotAndDotDot).size() == 2,
           "Cancelling before the first export should remove only the empty task directory");
-    check(cancelled.frameReceipt(input, {}).rows.isEmpty(),
-          "An early cancellation must not publish a receipt");
 
     ProcessingWorker partial(input, {}, params);
     int outputPhases = 0;
@@ -665,10 +630,13 @@ void testConcurrentTimelapseOutputs() {
                      }, Qt::DirectConnection);
     partial.start();
     if (!waitForProcessing(partial)) return;
-    check(partial.wasCancelled() && partial.outputFrameCount() == 1 &&
-              !partial.outputFile().isEmpty() && QDir(partial.outputFile()).entryList(QDir::Files).size() == 1 &&
-              partial.frameReceipt(input, {}).rows.isEmpty(),
-          "A cancelled timelapse keeps its first committed frame without publishing a formal receipt");
+    const QDir partialOutput(partial.outputFile());
+    const QString firstName = "0001_C_early_denoised.png";
+    check(partial.wasCancelled() && partial.errorString().isEmpty() && partial.outputFrameCount() == 1 &&
+              !partial.outputFile().isEmpty() &&
+              partialOutput.entryList(QDir::Files | QDir::Hidden | QDir::System) == QStringList{firstName} &&
+              QImage(partialOutput.filePath(firstName)).size() == QSize(kDngWidth, kDngHeight),
+          "A cancelled timelapse must keep its first complete frame and no unfinished files");
 }
 
 void testEmptyInput() {
@@ -904,10 +872,10 @@ int main(int argc, char* argv[]) {
     testTimelapseDiskBudget();
     testPortraitStarTrails();
     testSmallCommonIntersection();
-    testSingleFrameReceipt();
-    testStackReceiptSkips();
-    testSkyGroundReceipt();
-    testDeepSkyReceipt();
+    testSingleFrameUsesSelectedSource();
+    testStackQualityRejectionAndSkips();
+    testSkyGroundUsesReferenceMask();
+    testDeepSkyCalibratesAndExports();
     testConcurrentTimelapseOutputs();
     testEmptyInput();
     testCancellationBeforeStart();

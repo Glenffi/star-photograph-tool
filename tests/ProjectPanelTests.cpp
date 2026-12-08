@@ -2,17 +2,24 @@
 #include "ui/ProjectPanel.h"
 #include "ui/StyleTokens.h"
 
+#include <QAction>
 #include <QApplication>
 #include <QDateTime>
+#include <QDragEnterEvent>
+#include <QDropEvent>
 #include <QEventLoop>
 #include <QFile>
+#include <QFileInfo>
 #include <QImage>
+#include <QKeyEvent>
 #include <QLabel>
+#include <QMenu>
+#include <QMimeData>
 #include <QScrollArea>
-#include <QSet>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTimer>
+#include <QUrl>
 
 #include <cstdlib>
 #include <iostream>
@@ -23,6 +30,29 @@ void check(bool condition, const char* message) {
     if (condition) return;
     std::cerr << "FAIL: " << message << '\n';
     std::exit(1);
+}
+
+void checkAutomaticImport() {
+    ProjectPanel panel;
+    QTemporaryDir directory;
+    check(directory.isValid(), "Drag/drop fixture must have its own directory");
+    const auto document = QUrl::fromLocalFile(directory.filePath("archived.nebprint"));
+    const QString light = directory.filePath("Camera_0001.DnG");
+    QMimeData mime;
+    mime.setUrls({document});
+    QDragEnterEvent documentDrag({}, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&panel, &documentDrag);
+    check(!documentDrag.isAccepted() && panel.totalFileCount() == 0,
+          "An archived document must not be queued as a camera exposure");
+
+    mime.setUrls({document, QUrl(QStringLiteral("https://example.invalid/remote.dng")),
+                  QUrl::fromLocalFile(light)});
+    QDragEnterEvent mixedDrag({}, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&panel, &mixedDrag);
+    QDropEvent drop({}, Qt::CopyAction, &mime, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(&panel, &drop);
+    check(mixedDrag.isAccepted() && drop.isAccepted() && panel.filePaths() == QStringList{light},
+          "A mixed drop must keep only the local camera image");
 }
 
 void checkSourceSignature() {
@@ -44,96 +74,87 @@ void checkSourceSignature() {
     const QString first = panel.processingSourceSignature();
     modify("b", secondTime);
     const QString modified = panel.processingSourceSignature();
-    check(modified != first, "Same-path replacement with a new mtime must invalidate the signature");
+    check(modified != first, "Same-path replacements with a new mtime should invalidate results");
     modify("bb", secondTime);
     check(panel.processingSourceSignature() != modified,
-          "Same-path replacement with a new size must invalidate the signature");
+          "Same-path replacements with a new size should invalidate results");
     panel.toggleSelectedExclusion();
     const QString excluded = panel.processingSourceSignature();
     modify("changed again", secondTime.addSecs(10));
     check(panel.processingSourceSignature() == excluded,
-          "Changes to excluded paths must not invalidate the signature");
+          "Changing an excluded file should not invalidate results");
 }
 
-void checkOrderRestore() {
+void checkThumbnailQueue() {
     QTemporaryDir directory;
-    check(directory.isValid(), "Order fixture needs a writable directory");
-    const QString reference = directory.filePath(QStringLiteral("light-z.dng"));
-    const QString selected = directory.filePath(QStringLiteral("light-a.dng"));
-    const QString third = directory.filePath(QStringLiteral("light-m.dng"));
-    const QStringList lights{reference, selected, third};
-
+    check(directory.isValid(), "Thumbnail fixture needs a writable directory");
+    const QString previewPath = directory.filePath(QStringLiteral("first.dng"));
+    QStringList others{
+        directory.filePath(QStringLiteral("second.dng")),
+        directory.filePath(QStringLiteral("third.dng"))};
     ProjectPanel panel;
-    panel.resize(1000, StyleTokens::Layout::kFilmstripHeight);
-    panel.show();
-    QApplication::processEvents();
-    panel.clearFiles();
-
-    int projectEvents = 0;
-    QObject::connect(&panel, &ProjectPanel::fileSelected, &panel,
-                     [&] { ++projectEvents; });
-    QObject::connect(&panel, &ProjectPanel::filesChanged, &panel,
-                     [&] { ++projectEvents; });
-    QObject::connect(&panel, &ProjectPanel::referenceFrameChanged, &panel,
-                     [&] { ++projectEvents; });
-    QObject::connect(&panel, &ProjectPanel::undoAvailabilityChanged, &panel,
-                     [&] { ++projectEvents; });
-
     auto* thumbnails = panel.findChild<ThumbnailGenerator*>();
-    check(thumbnails, "Order restore must reuse the filmstrip thumbnail generator");
+    check(thumbnails, "The filmstrip needs its thumbnail generator");
     QStringList generated;
-    QEventLoop pendingThumbnails;
-    QObject::connect(thumbnails, &ThumbnailGenerator::thumbnailReady, &pendingThumbnails,
-                     [&](const QString& path) {
+    QEventLoop pending;
+    QObject::connect(thumbnails, &ThumbnailGenerator::thumbnailReady, &pending,
+                     [&](const QString& path, const QPixmap&) {
                          generated.append(path);
-                         if (generated.size() >= 2) pendingThumbnails.quit();
+                         if (generated.size() >= others.size()) pending.quit();
                      });
+    QObject::connect(&panel, &ProjectPanel::fileSelected, &panel, [&](const QString& path) {
+        check(path == previewPath, "Import should request the first source preview");
+        QImage preview(8, 8, QImage::Format_RGB32);
+        preview.fill(Qt::red);
+        panel.applyPreviewData(path, preview, 100, 1.0, 2.8, 24);
+    });
+    panel.addFiles(QStringList{previewPath} + others);
+    QTimer::singleShot(3000, &pending, &QEventLoop::quit);
+    pending.exec();
+    generated.sort();
+    others.sort();
+    check(generated == others && panel.currentFilePath() == previewPath,
+          "Synchronous preview should release only the other thumbnails without switching selection");
+}
 
-    QString excludedBinding = selected;
-    QString referenceBinding = reference;
-#ifdef Q_OS_WIN
-    excludedBinding = selected.toUpper();
-    referenceBinding = reference.toUpper();
-#endif
-    panel.restoreOrderFiles(lights, {excludedBinding}, excludedBinding, referenceBinding);
-    check(panel.allFilePaths() == lights && panel.totalFileCount() == 3 &&
-              panel.includedFilePaths() == QStringList{reference, third} &&
-              panel.filePaths() == panel.includedFilePaths() &&
-              panel.excludedFilePaths() == QStringList{selected} &&
-              panel.currentFilePath() == selected && panel.referenceFramePath() == reference &&
-              projectEvents == 0,
-          "Reopening must restore the whole ordered filmstrip silently, including an excluded selection");
-    const auto cards = panel.findChildren<FileCard*>();
-    check(cards.size() == 3 && cards[0]->property("reference").toBool() &&
-              cards[1]->property("selected").toBool() && cards[1]->property("excluded").toBool() &&
-              !cards[0]->property("selected").toBool() && !cards[2]->property("selected").toBool(),
-          "The reopened filmstrip should mark the reference and selected excluded card");
+FileCard* visibleCard(ProjectPanel& panel, const QString& path) {
+    QApplication::processEvents();  // Layouts show newly inserted cards on the event loop.
+    const QString fileName = QFileInfo(path).fileName();
+    for (auto* card : panel.findChildren<FileCard*>()) {
+        auto* label = card->findChild<QLabel*>(QStringLiteral("filmstripFileName"));
+        if (card->isVisible() && label && label->toolTip() == fileName) return card;
+    }
+    check(false, "The expected source card should be visible");
+    return nullptr;
+}
 
-    QApplication::processEvents();
-    check(generated.isEmpty(), "The central preview must keep priority over background thumbnails");
-    QImage preview(8, 8, QImage::Format_RGB32);
-    preview.fill(Qt::red);
-    panel.applyPreviewData(selected, preview, 100, 1.0, 2.8, 24);
-    QTimer::singleShot(3000, &pendingThumbnails, &QEventLoop::quit);
-    pendingThumbnails.exec();
-    check(generated.size() == 2 &&
-              QSet<QString>(generated.cbegin(), generated.cend()) == QSet<QString>{reference, third} &&
-              projectEvents == 0 && panel.currentFilePath() == selected,
-          "Preview completion must dispatch only the other thumbnails without changing selection");
-
-    panel.restoreOrderFiles({third, reference}, {}, {}, {});
-    check(panel.allFilePaths() == QStringList{third, reference} &&
-              panel.excludedFilePaths().isEmpty() && panel.currentFilePath().isEmpty() &&
-              panel.referenceFramePath().isEmpty() && projectEvents == 0,
-          "Reopening again should replace stale cards and respect an empty selection and automatic reference");
+void pinFromContextMenu(ProjectPanel& panel, FileCard* card) {
+    auto* menu = panel.findChild<QMenu*>();
+    check(menu, "The filmstrip should provide a context menu");
+    QTimer::singleShot(0, menu, [menu] {
+        for (QAction* action : menu->actions()) {
+            if (action->text() == QString::fromUtf8("设为参考帧")) {
+                check(action->isEnabled(), "Pin should be enabled for a non-reference frame");
+                action->trigger();
+                menu->close();
+                return;
+            }
+        }
+        check(false, "The context menu should provide the reference action");
+    });
+    card->customContextMenuRequested(card->rect().center());
 }
 
 } // namespace
 
 int main(int argc, char* argv[]) {
     QApplication app(argc, argv);
+    app.setStyleSheet(StyleTokens::appStyleSheet());
+    QTemporaryDir directory;
+    check(directory.isValid(), "Filmstrip fixture needs a writable directory");
     ProjectPanel panel;
     panel.resize(1000, StyleTokens::Layout::kFilmstripHeight);
+    panel.show();
     check(panel.height() == StyleTokens::Layout::kFilmstripHeight,
           "ProjectPanel should render as a fixed-height filmstrip");
     auto* filmstrip = panel.findChild<QScrollArea*>(
@@ -142,14 +163,24 @@ int main(int argc, char* argv[]) {
               filmstrip->horizontalScrollBarPolicy() == Qt::ScrollBarAsNeeded &&
               filmstrip->verticalScrollBarPolicy() == Qt::ScrollBarAlwaysOff,
           "Filmstrip should scroll horizontally without a vertical bar");
+    auto* header = panel.findChild<QWidget*>(QStringLiteral("filmstripHeader"));
+    check(header && header->width() == 112,
+          "The scene filmstrip should keep the original fixed-width header");
     panel.setScene(ProcessingScene::SingleFrame);
     check(panel.currentScene() == ProcessingScene::SingleFrame,
           "Scene selector should round-trip through ProjectPanel");
 
-    const QString path = QStringLiteral("/tmp/starprocessor-undo-test.ARW");
+    QStringList selections;
+    QObject::connect(&panel, &ProjectPanel::fileSelected, &panel,
+                     [&](const QString& path) {
+                         check(panel.currentFilePath() == path,
+                               "Selection observers should see the committed selection");
+                         selections.append(path);
+                     });
+    const QString path = directory.filePath(QStringLiteral("first.ARW"));
     panel.addFiles({path});
-    check(panel.filePaths() == QStringList{path},
-          "ProjectPanel should add one source");
+    check(panel.filePaths() == QStringList{path} && selections == QStringList{path},
+          "Import should add one source and select it once");
 
     panel.setReferenceFrame(path);
     const QString originalSignature = panel.processingSourceSignature();
@@ -167,15 +198,15 @@ int main(int argc, char* argv[]) {
                      [&]() { ++referenceChanges; });
     panel.removeSelected();
     check(panel.filePaths().isEmpty() && undoAvailable &&
-              referenceChanges == 1,
-          "Removing a source should expose the five-second undo state");
+              referenceChanges == 1 && selections == QStringList{path, QString()},
+          "Removing the last source should clear the preview and expose undo");
     check(panel.undoLastRemoval() && panel.filePaths() == QStringList{path} &&
               !undoAvailable && referenceChanges == 2,
           "Undo should restore the removed source and clear the prompt");
     check(panel.processingSourceSignature() == originalSignature,
           "Undo should restore the processing-source signature");
 
-    const QString secondPath = QStringLiteral("/tmp/starprocessor-second.ARW");
+    const QString secondPath = directory.filePath(QStringLiteral("second.ARW"));
     panel.addFiles({secondPath});
     check(panel.processingSourceSignature() != originalSignature,
           "Adding a source must invalidate the processing-source signature");
@@ -183,69 +214,78 @@ int main(int argc, char* argv[]) {
     panel.setReferenceFrame(path);
     panel.removeSelected();
     panel.setReferenceFrame(secondPath);
-    check(panel.undoLastRemoval() && panel.referenceFramePath() == path,
-          "Undoing a removed reference should replace the interim reference");
+    check(panel.currentFilePath() == secondPath && selections.last() == secondPath,
+          "Removing the selection should preview its nearest surviving frame");
+    check(panel.undoLastRemoval() && panel.referenceFramePath() == path &&
+              selections.last() == path && visibleCard(panel, path)->property("selected").toBool() &&
+              !visibleCard(panel, secondPath)->property("selected").toBool(),
+          "Undo should select the restored frame even when it takes the current index");
     panel.removeSelected();
     check(panel.referenceFramePath().isEmpty(),
           "Restoring a reference must not leave a second hidden reference");
     check(panel.undoLastRemoval() && panel.referenceFramePath() == path,
           "The reference should remain unique across repeated undo");
 
-    QStringList changeOrder;
+    QStringList changes;
     QObject::connect(&panel, &ProjectPanel::filesChanged, &panel,
-                     [&] { changeOrder.append(QStringLiteral("files")); });
+                     [&] { changes.append(QStringLiteral("files")); });
     QObject::connect(&panel, &ProjectPanel::referenceFrameChanged, &panel,
-                     [&] { changeOrder.append(QStringLiteral("reference")); });
+                     [&] { changes.append(QStringLiteral("reference")); });
+    panel.setReferenceFrame(QString());
     panel.setReferenceFrame(QString());
     check(panel.referenceFramePath().isEmpty() &&
-              changeOrder == QStringList{QStringLiteral("reference")},
-          "Automatic reference must unpin the frame without changing participation");
-    panel.setReferenceFrame(QString());
-    check(changeOrder.size() == 1, "Automatic reference should be idempotent");
-
+              changes == QStringList{QStringLiteral("reference")},
+          "Automatic reference should unpin once without changing source participation");
+    const qsizetype priorSelections = selections.size();
     panel.toggleSelectedExclusion();
-    check(!panel.includedFilePaths().contains(path),
-          "An unpinned frame should be excludable again");
-    changeOrder.clear();
-    panel.setReferenceFrame(path);
+    check(panel.currentFilePath() == path && panel.filePaths() == QStringList{secondPath} &&
+              selections.size() == priorSelections,
+          "Excluding a source should leave its preview selected and only change participation");
+    changes.clear();
+    pinFromContextMenu(panel, visibleCard(panel, path));
     check(panel.referenceFramePath() == path && panel.includedFilePaths().contains(path) &&
-              changeOrder == QStringList{QStringLiteral("files"), QStringLiteral("reference")},
-          "Pinning an excluded reference should publish inclusion before the reference");
-    panel.setReferenceFrame(QStringLiteral("/tmp/unknown-reference.dng"));
-    check(panel.referenceFramePath() == path && changeOrder.size() == 2,
-          "A reference path outside the project must not unpin the current one");
+              changes == QStringList{QStringLiteral("files"), QStringLiteral("reference")},
+          "Pinning from the context menu must reinclude the source before publishing the reference");
+    panel.setReferenceFrame(directory.filePath(QStringLiteral("unknown.dng")));
+    check(panel.referenceFramePath() == path && changes.size() == 2,
+          "An unknown reference path must not unpin the existing one");
+    changes.clear();
+    pinFromContextMenu(panel, visibleCard(panel, secondPath));
+    check(panel.referenceFramePath() == secondPath &&
+              changes == QStringList{QStringLiteral("reference")},
+          "Pinning an included source should not publish a spurious files change");
 
     const QStringList lockedPaths = panel.filePaths();
     panel.setEditingEnabled(false);
     panel.removeSelected();
-    check(panel.filePaths() == lockedPaths,
+    panel.toggleSelectedExclusion();
+    panel.setReferenceFrame(QString());
+    panel.clearFiles();
+    QKeyEvent selectSecond(QEvent::KeyPress, Qt::Key_Return, Qt::NoModifier);
+    QApplication::sendEvent(visibleCard(panel, secondPath), &selectSecond);
+    check(panel.filePaths() == lockedPaths && panel.referenceFramePath() == secondPath &&
+              panel.currentFilePath() == secondPath && selections.last() == secondPath,
           "Processing lock should preserve browsing while blocking edits");
     panel.setEditingEnabled(true);
-    changeOrder.clear();
+    changes.clear();
+    selections.clear();
     panel.clearFiles();
-    check(panel.referenceFramePath().isEmpty() && panel.totalFileCount() == 0 &&
-              changeOrder == QStringList{QStringLiteral("files"), QStringLiteral("reference")},
-          "Clearing the project should publish the automatic reference once");
+    panel.clearFiles();
+    check(panel.currentFilePath().isEmpty() && panel.referenceFramePath().isEmpty() &&
+              panel.totalFileCount() == 0 && selections == QStringList{QString()} &&
+              changes == QStringList{QStringLiteral("files"), QStringLiteral("reference")},
+          "Clearing a project should publish empty selection and automatic reference once");
 
-    app.setStyleSheet(StyleTokens::appStyleSheet());
-    FileItem item;
-    item.fileName = QStringLiteral("example-with-a-very-long-file-name.dng");
-    item.isExcluded = true;
-    FileCard card(item);
-    card.show();
-    QApplication::processEvents();
-    auto* name = card.findChild<QLabel*>(QStringLiteral("filmstripFileName"));
-    auto* status = card.findChild<QLabel*>(QStringLiteral("filmstripStatus"));
-    check(!card.graphicsEffect() && name && status && status->isVisible() &&
-              name->font().pixelSize() >= StyleTokens::Typography::kCaptionSize &&
-              status->font().pixelSize() >= StyleTokens::Typography::kCaptionSize &&
-              status->sizeHint().width() <= status->width() &&
-              card.toolTip().contains(item.fileName) && name->text() != item.fileName,
-          "An excluded card should keep legible labels and disclose the full filename");
+    panel.addFiles({path});
+    panel.removeSelected();
+    check(undoAvailable, "Removal should allow undo before a reimport");
+    panel.addFiles({path, path});
+    check(panel.filePaths() == QStringList{path} && !undoAvailable && !panel.undoLastRemoval(),
+          "Reimporting a removed path must not allow undo to create duplicates");
 
     checkSourceSignature();
-    checkOrderRestore();
-
+    checkAutomaticImport();
+    checkThumbnailQueue();
     std::cout << "Project panel tests passed\n";
     return 0;
 }

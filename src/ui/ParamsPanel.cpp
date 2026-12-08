@@ -5,7 +5,6 @@
 #include "StyleTokens.h"
 #include "UiAssets.h"
 #include "core/PresetManager.h"
-#include "core/PrintOrderDocument.h"
 #include <QCoreApplication>
 #include <QScrollArea>
 #include <QVBoxLayout>
@@ -15,21 +14,20 @@
 #include <QSlider>
 #include <QCheckBox>
 #include <QPushButton>
-#include <QToolButton>
 #include <QLabel>
 #include <QTimer>
 #include <QLineEdit>
 #include <QListWidget>
 #include <QListWidgetItem>
 #include <QFileInfo>
+#include <QGraphicsOpacityEffect>
 #include <QDir>
 #include <QDateTime>
 #include <QSettings>
 #include <QMessageBox>
-#include <QKeyEvent>
-#include <QMouseEvent>
-#include <QPainter>
+#include <QPropertyAnimation>
 #include <QInputDialog>
+#include <QLocale>
 #include <QSet>
 #include <QTabWidget>
 #include <QTabBar>
@@ -44,121 +42,8 @@
 #include <cmath>
 
 namespace {
-
-class PaperSection final : public QGroupBox {
-public:
-    PaperSection(const QString& title, bool expanded, QWidget* parent)
-        : QGroupBox(title, parent) {
-        setFlat(true);
-        setCheckable(true);
-        setFocusPolicy(Qt::StrongFocus);
-        setMouseTracking(true);
-        setProperty("inspectorSection", true);
-        setProperty("collapsible", true);
-
-        auto* outer = new QVBoxLayout(this);
-        outer->setContentsMargins(0, kHeadingHeight, 0, StyleTokens::Spacing::kMicro);
-        auto* body = new QWidget(this);
-        m_content = new QVBoxLayout(body);
-        m_content->setContentsMargins(0, 0, 0, 0);
-        m_content->setSpacing(StyleTokens::Spacing::kMicro);
-        outer->addWidget(body);
-
-        connect(this, &QGroupBox::toggled, body, &QWidget::setVisible);
-        setChecked(expanded);
-        body->setVisible(expanded);
-    }
-
-    QVBoxLayout* contentLayout() const { return m_content; }
-
-protected:
-    void paintEvent(QPaintEvent*) override {
-        using namespace StyleTokens::Colors;
-        const QRect heading(0, 0, width(), kHeadingHeight);
-        QPainter painter(this);
-        painter.setRenderHint(QPainter::Antialiasing);
-        QFont headingFont = font();
-        QString serif = StyleTokens::Typography::serifFontFamily();
-        serif.remove(QLatin1Char('"'));
-        headingFont.setFamily(serif);
-        headingFont.setPixelSize(StyleTokens::Typography::kTitleSize);
-        headingFont.setWeight(QFont::DemiBold);
-        painter.setFont(headingFont);
-
-        const QColor ink = fromHex(isEnabled() ? kAccent : kTextDisabled);
-        constexpr int kTextInset = 18;
-        const int textWidth = std::min(std::max(0, width() - kTextInset - 8),
-                                       QFontMetrics(headingFont).horizontalAdvance(title()) + 2);
-        const qreal y = heading.center().y() + 0.5;
-        painter.setPen(QPen(fromHex(kLineSubtle), 1));
-        const int lineStart = kTextInset + textWidth + StyleTokens::Spacing::kBase;
-        if (lineStart < width()) painter.drawLine(QPointF(lineStart, y), QPointF(width(), y));
-
-        if (hasFocus()) {
-            painter.setPen(QPen(fromHex(kFocus), 1.5));
-            painter.setBrush(Qt::NoBrush);
-            painter.drawRoundedRect(QRectF(1, 3, kTextInset + textWidth + 4,
-                                           kHeadingHeight - 6), 3, 3);
-        }
-        painter.setPen(QPen(ink, 1.5, Qt::SolidLine, Qt::RoundCap, Qt::RoundJoin));
-        if (isChecked()) {
-            const QPointF arrow[]{{3, y - 2}, {7, y + 2}, {11, y - 2}};
-            painter.drawPolyline(arrow, 3);
-        } else {
-            const QPointF arrow[]{{5, y - 4}, {9, y}, {5, y + 4}};
-            painter.drawPolyline(arrow, 3);
-        }
-        const QRect titleBounds(kTextInset, 0, textWidth, heading.height());
-        painter.drawText(titleBounds, Qt::AlignLeft | Qt::AlignVCenter,
-                         QFontMetrics(headingFont).elidedText(title(), Qt::ElideRight, textWidth));
-    }
-
-    void mousePressEvent(QMouseEvent* event) override {
-        m_headingPressed = event->button() == Qt::LeftButton &&
-            headerContains(event->position());
-        if (m_headingPressed) event->accept();
-        else QWidget::mousePressEvent(event);
-    }
-
-    void mouseReleaseEvent(QMouseEvent* event) override {
-        const bool activate = m_headingPressed && event->button() == Qt::LeftButton &&
-            headerContains(event->position());
-        m_headingPressed = false;
-        if (activate) {
-            setChecked(!isChecked());
-            event->accept();
-        } else {
-            QWidget::mouseReleaseEvent(event);
-        }
-    }
-
-    void mouseMoveEvent(QMouseEvent* event) override {
-        if (headerContains(event->position())) setCursor(Qt::PointingHandCursor);
-        else unsetCursor();
-        QWidget::mouseMoveEvent(event);
-    }
-
-    void keyPressEvent(QKeyEvent* event) override {
-        if (event->key() == Qt::Key_Return || event->key() == Qt::Key_Enter) {
-            if (!event->isAutoRepeat()) setChecked(!isChecked());
-            event->accept();
-            return;
-        }
-        QGroupBox::keyPressEvent(event);
-    }
-
-private:
-    bool headerContains(const QPointF& position) const {
-        return QRectF(0, 0, width(), kHeadingHeight).contains(position);
-    }
-
-    static constexpr int kHeadingHeight = 30;
-    QVBoxLayout* m_content;
-    bool m_headingPressed = false;
-};
-
-QVBoxLayout* sectionLayout(QGroupBox* group) {
-    return static_cast<PaperSection*>(group)->contentLayout();
+int formLabelWidth() {
+    return QLocale().language() == QLocale::English ? 112 : 88;
 }
 
 void setRole(QWidget* widget, const char* role) {
@@ -167,7 +52,7 @@ void setRole(QWidget* widget, const char* role) {
     const QByteArray semanticRole(role);
     if (semanticRole == "panelTitle") {
         widget->setProperty(StyleTokens::Properties::kTextRole,
-                            StyleTokens::Properties::kSection);
+                            StyleTokens::Properties::kTitle);
     } else if (semanticRole == "value") {
         widget->setProperty(StyleTokens::Properties::kTextRole,
                             StyleTokens::Properties::kMono);
@@ -179,33 +64,6 @@ void setRole(QWidget* widget, const char* role) {
     // Preserve semantic hooks for status updates and future component-level
     // styling without reintroducing a page-local stylesheet.
     widget->setProperty("inspectorRole", semanticRole);
-}
-
-void setupFormLabel(QLabel* label, QWidget* control, bool inlineColumn = true) {
-    if (inlineColumn) label->setFixedWidth(StyleTokens::Controls::kFormLabelWidth);
-    label->setAlignment(Qt::AlignLeft | Qt::AlignVCenter);
-    label->setWordWrap(true);
-    label->setBuddy(control);
-    setRole(label, "muted");
-    if (control->accessibleName().isEmpty()) control->setAccessibleName(label->text());
-    if (auto* combo = qobject_cast<QComboBox*>(control)) {
-        combo->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-        combo->setMinimumContentsLength(10);
-    }
-}
-
-void addSliderRow(QVBoxLayout* section, QLabel* name, QSlider* slider,
-                  QLabel* value) {
-    auto* row = new QHBoxLayout;
-    row->setSpacing(StyleTokens::Controls::kFormRowGap);
-    setupFormLabel(name, slider);
-    value->setFixedWidth(StyleTokens::Controls::kSliderValueWidth);
-    value->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
-    setRole(value, "value");
-    row->addWidget(name);
-    row->addWidget(slider, 1);
-    row->addWidget(value);
-    section->addLayout(row);
 }
 
 void setButtonVariant(QPushButton* button, const char* variant) {
@@ -278,21 +136,17 @@ struct CalibrationSources {
         return !flat.master && !bias.present() && !darkFlat.present();
     }
     bool conflictingFlatOffsets() const {
-        // An imported Master Dark may need separate Bias for the lights.
+        // A bias-corrected Master Dark may need Bias for the lights and Dark Flat for Flat.
         return !flat.master && !dark.master && bias.present() && darkFlat.present();
     }
-    bool unusedBias() const {
-        return flat.master && !dark.master && bias.present();
-    }
-    bool unusedDarkFlat() const {
-        return flat.master && darkFlat.present();
-    }
+    bool unusedBias() const { return flat.master && !dark.master && bias.present(); }
+    bool unusedDarkFlat() const { return flat.master && darkFlat.present(); }
     bool hasRaw() const {
         return dark.rawCount > 0 || flat.rawCount > 0 ||
             bias.rawCount > 0 || darkFlat.rawCount > 0;
     }
     bool ready() const {
-        // Header/metadata validation belongs to the processing preflight.
+        // The processing preflight validates the actual RAW and Master metadata.
         return dark.ready() && flat.ready() &&
             !missingFlatOffset() && !conflictingFlatOffsets() &&
             !unusedBias() && !unusedDarkFlat() &&
@@ -310,186 +164,43 @@ CalibrationSources calibrationSources(const ParamsPanel& panel) {
     };
 }
 
-void updateCalibrationSource(QLabel* label, QPushButton* clearButton,
-                             const QStringList& rawPaths,
-                             const QString& masterPath) {
-    if (!masterPath.isEmpty()) {
-        label->setText(QCoreApplication::translate("Nebulens", "已选主帧"));
-        label->setToolTip(masterPath);
-        label->setAccessibleDescription(masterPath);
-    } else if (!rawPaths.isEmpty()) {
-        label->setText(QCoreApplication::translate("Nebulens", "RAW %1 张").arg(rawPaths.size()));
-        label->setToolTip(rawPaths.join(QLatin1Char('\n')));
-        label->setAccessibleDescription(QString());
-    } else {
-        label->setText(QCoreApplication::translate("Nebulens", "未选择"));
-        label->setToolTip(QString());
-        label->setAccessibleDescription(QString());
+QString calibrationStatusText(const CalibrationSources& sources) {
+    if (sources.ready()) {
+        return QCoreApplication::translate("Nebulens",
+            "校准来源已就绪。处理前仍会检查相机、尺寸、ISO、曝光、"
+            "CFA 和 Master 元数据。");
     }
-    clearButton->setEnabled(!rawPaths.isEmpty() || !masterPath.isEmpty());
-}
 
-Preset scenePreset(ProcessingScene scene) {
-    switch (scene) {
-    case ProcessingScene::Nightscape:
-    case ProcessingScene::SkyGround:
-        return PresetManager::builtinPresets().value(0);
-    case ProcessingScene::DeepSky:
-        return PresetManager::builtinPresets().value(1);
-    case ProcessingScene::SingleFrame: {
-        Preset preset;
-        preset.stackMethod = "median";
-        preset.autoRejectLowQualityFrames = false;
-        preset.photometricNormalizationEnabled = false;
-        preset.noiseReductionEnabled = true;
-        preset.noiseReductionStrength = 25;
-        preset.stretchEnabled = true;
-        return preset;
-    }
-    case ProcessingScene::StarTrail:
-    case ProcessingScene::Timelapse: {
-        Preset preset;
-        preset.autoRejectLowQualityFrames = false;
-        preset.stretchEnabled = scene == ProcessingScene::StarTrail;
-        return preset;
-    }
-    }
-    return {};
-}
-
-struct OrderSettings {
-    Preset preset;
-    bool skyGround = false;
-    QString skyGroundMode = QStringLiteral("auto");
-    int feather = 20;
-    QString groundMethod = QStringLiteral("average");
-    int groundDetail = 40;
-    int timelapseWindow = 5;
-    int timelapseStrength = 80;
-    int timelapseMotionProtection = 75;
-    bool timelapseProtectGround = true;
-    int starTrailCometStrength = 0;
-    bool starTrailReverse = false;
-    bool starTrailProtectGround = true;
-    bool saveGeneratedMasters = false;
-    QString modifiedCameraColorMode = QStringLiteral("auto");
-    double grayPointX = -1.0;
-    double grayPointY = -1.0;
-};
-
-// 文档只使用固定键和真实单位，不保存翻译后的文字或控件索引。
-template <typename Visitor>
-void visitOrderSettings(OrderSettings& settings, const Visitor& field) {
-    auto& preset = settings.preset;
-    auto& basic = preset.basicAdjustments;
-    field("stackMethod", preset.stackMethod,
-          QStringList{"median", "average", "kappa-sigma", "winsorized"});
-    field("kappa", preset.kappaValue, 1.0, 5.0);
-    field("autoReject", preset.autoRejectLowQualityFrames);
-    field("photometric", preset.photometricNormalizationEnabled);
-    field("dewarpEnabled", preset.dewarpEnabled);
-    field("dewarpStrength", preset.dewarpStrength, 0, 100);
-    field("noiseReductionEnabled", preset.noiseReductionEnabled);
-    field("noiseReductionStrength", preset.noiseReductionStrength, 0, 70);
-    field("modifiedCameraColorEnabled", preset.modifiedCameraColorEnabled);
-    field("modifiedCameraColorStrength", preset.modifiedCameraColorStrength, 0, 100);
-    field("modifiedCameraColorMode", settings.modifiedCameraColorMode,
-          QStringList{"auto", "manual"});
-    field("stretchEnabled", preset.stretchEnabled);
-    field("temperature", basic.temperature, -100, 100);
-    field("tint", basic.tint, -100, 100);
-    field("exposureTenths", basic.exposureTenths, -50, 50);
-    field("contrast", basic.contrast, -100, 100);
-    field("highlights", basic.highlights, -100, 100);
-    field("shadows", basic.shadows, -100, 100);
-    field("whites", basic.whites, -100, 100);
-    field("blacks", basic.blacks, -100, 100);
-    field("vibrance", basic.vibrance, -100, 100);
-    field("saturation", basic.saturation, -100, 100);
-    field("sharpening", basic.sharpening, 0, 100);
-    field("starDefringeEnabled", preset.starDefringeEnabled);
-    field("starDefringeStrength", preset.starDefringeStrength, 0, 100);
-    field("starReduceEnabled", preset.starReduceEnabled);
-    field("starReduceStrength", preset.starReduceStrength, 0, 100);
-    field("outputFormat", preset.outputFormat, QStringList{"tiff16", "png8"});
-    field("skyGround", settings.skyGround);
-    field("skyGroundMode", settings.skyGroundMode, QStringList{"auto", "user-mask"});
-    field("feather", settings.feather, 0, 50);
-    field("groundMethod", settings.groundMethod, QStringList{"average", "reference", "median"});
-    field("groundDetail", settings.groundDetail, 0, 70);
-    field("timelapseWindow", settings.timelapseWindow, 3, 5);
-    field("timelapseStrength", settings.timelapseStrength, 0, 100);
-    field("timelapseMotionProtection", settings.timelapseMotionProtection, 0, 100);
-    field("timelapseProtectGround", settings.timelapseProtectGround);
-    field("starTrailCometStrength", settings.starTrailCometStrength, 0, 100);
-    field("starTrailReverse", settings.starTrailReverse);
-    field("starTrailProtectGround", settings.starTrailProtectGround);
-    field("saveGeneratedMasters", settings.saveGeneratedMasters);
-}
-
-bool readOrderValue(const QJsonValue& value, bool& result) {
-    if (!value.isBool()) return false;
-    result = value.toBool();
-    return true;
-}
-
-bool readOrderValue(const QJsonValue& value, double& result, double min, double max) {
-    if (!value.isDouble()) return false;
-    const double number = value.toDouble();
-    if (!(number >= min && number <= max)) return false;
-    result = number;
-    return true;
-}
-
-bool readOrderValue(const QJsonValue& value, int& result, int min, int max) {
-    double number;
-    if (!readOrderValue(value, number, min, max) || number != std::trunc(number)) {
-        return false;
-    }
-    result = static_cast<int>(number);
-    return true;
-}
-
-bool readOrderValue(const QJsonValue& value, QString& result, const QStringList& choices) {
-    if (!value.isString() || !choices.contains(value.toString())) return false;
-    result = value.toString();
-    return true;
-}
-
-bool decodeOrderSettings(const QJsonObject& params, OrderSettings& settings, QString& error) {
-    error.clear();
-    const auto invalid = [&error](QLatin1String key) {
-        error = QCoreApplication::translate("Nebulens", "冲印单参数无效：%1").arg(key);
-        return false;
-    };
-    const auto field = [&params, &error, &invalid](const char* name, auto& result,
-                                                 const auto&... constraints) {
-        if (!error.isEmpty()) return;
-        const QLatin1String key(name);
-        const auto value = params.value(key);
-        if (!value.isUndefined() && !readOrderValue(value, result, constraints...)) {
-            invalid(key);
+    QStringList issues;
+    const auto addMissing = [&issues](CalibrationSource source, const QString& role) {
+        if (!source.present()) {
+            issues.append(QCoreApplication::translate("Nebulens", "缺少%1").arg(role));
+        } else if (!source.ready()) {
+            issues.append(QCoreApplication::translate("Nebulens", "%1还差 %2 张 RAW")
+                .arg(role).arg(kMinimumCalibrationRawFrames - source.rawCount));
         }
     };
-    // 只校验当前版本认识的键；缺省项沿用场景值，额外键不参与还原。
-    visitOrderSettings(settings, field);
-    field("modifiedCameraGrayPointX", settings.grayPointX, 0.0, 1.0);
-    field("modifiedCameraGrayPointY", settings.grayPointY, 0.0, 1.0);
-    if (!error.isEmpty()) return false;
 
-    const double kappaTenths = settings.preset.kappaValue * 10.0;
-    if (std::abs(kappaTenths - std::round(kappaTenths)) > 1e-8) {
-        return invalid(QLatin1String("kappa"));
+    addMissing(sources.dark, QCoreApplication::translate("Nebulens", "暗场"));
+    addMissing(sources.flat, QCoreApplication::translate("Nebulens", "平场"));
+    if (sources.missingFlatOffset() && sources.flat.rawCount > 0) {
+        issues.append(QCoreApplication::translate("Nebulens", "RAW 平场需偏置场或同曝光的暗平场"));
     }
-    if (settings.timelapseWindow != 3 && settings.timelapseWindow != 5) {
-        return invalid(QLatin1String("timelapseWindow"));
+    if (sources.conflictingFlatOffsets()) {
+        issues.append(QCoreApplication::translate("Nebulens", "请在偏置场和暗平场中移除一组"));
     }
-    const bool hasX = settings.grayPointX >= 0.0;
-    const bool hasY = settings.grayPointY >= 0.0;
-    if (hasX != hasY || (!hasX && settings.modifiedCameraColorMode == "manual")) {
-        return invalid(QLatin1String("modifiedCameraGrayPointX/Y"));
+    if (sources.unusedBias()) {
+        issues.append(QCoreApplication::translate("Nebulens",
+            "RAW Dark 含偏置基底，Master Flat 不再搭配 Bias"));
+    } else if (sources.bias.present()) {
+        addMissing(sources.bias, QCoreApplication::translate("Nebulens", "偏置场"));
     }
-    return true;
+    if (sources.unusedDarkFlat()) {
+        issues.append(QCoreApplication::translate("Nebulens", "Master Flat 不再搭配 Dark Flat"));
+    } else if (sources.darkFlat.present()) {
+        addMissing(sources.darkFlat, QCoreApplication::translate("Nebulens", "暗平场"));
+    }
+    return issues.join(QCoreApplication::translate("Nebulens", "；"));
 }
 
 } // namespace
@@ -512,34 +223,36 @@ void ParamsPanel::setupUI() {
 
     auto* titleBar = new QWidget(this);
     titleBar->setObjectName(QStringLiteral("paramsTitleBar"));
-    auto* titleLayout = new QHBoxLayout(titleBar);
+    titleBar->setFixedHeight(74);
+    auto* titleLayout = new QVBoxLayout(titleBar);
     titleLayout->setContentsMargins(
-        StyleTokens::Spacing::kPanelPadding, StyleTokens::Spacing::kBase,
-        StyleTokens::Spacing::kPanelPadding, StyleTokens::Spacing::kMicro);
-    titleLayout->setSpacing(StyleTokens::Spacing::kControlGap);
+        StyleTokens::Spacing::kPanelPadding, 12,
+        StyleTokens::Spacing::kPanelPadding, 10);
+    titleLayout->setSpacing(3);
     m_stageKicker = new QLabel(
         QCoreApplication::translate("Nebulens", "05 / 调整"), titleBar);
     m_stageKicker->setObjectName(QStringLiteral("inspectorKicker"));
+    titleLayout->addWidget(m_stageKicker);
     m_titleLabel = new QLabel(QCoreApplication::translate("Nebulens", "成片调整"), titleBar);
     setRole(m_titleLabel, "panelTitle");
     m_titleLabel->setObjectName(QStringLiteral("inspectorTitle"));
-    m_titleLabel->setWordWrap(true);
-    titleLayout->addWidget(m_titleLabel, 1);
-    titleLayout->addWidget(m_stageKicker);
+    titleLayout->addWidget(m_titleLabel);
     layout->addWidget(titleBar);
 
     m_presetBar = new QWidget(this);
     m_presetBar->setObjectName("paramsPresetBar");
+    m_presetBar->setFixedHeight(44);
     auto* presetRow = new QHBoxLayout(m_presetBar);
     presetRow->setContentsMargins(StyleTokens::Spacing::kPanelPadding,
-                                  0,
+                                  StyleTokens::Spacing::kBase,
                                   StyleTokens::Spacing::kPanelPadding,
-                                  StyleTokens::Spacing::kMicro);
-    presetRow->setSpacing(StyleTokens::Controls::kFormRowGap);
+                                  StyleTokens::Spacing::kBase);
+    presetRow->setSpacing(StyleTokens::Spacing::kControlGap);
     auto* presetLabel = new QLabel(QCoreApplication::translate("Nebulens", "预设"), m_presetBar);
-    m_presetCombo = new QComboBox(m_presetBar);
-    setupFormLabel(presetLabel, m_presetCombo);
+    presetLabel->setFixedWidth(44);
+    setRole(presetLabel, "muted");
     presetRow->addWidget(presetLabel);
+    m_presetCombo = new QComboBox(m_presetBar);
     m_presetCombo->addItem(QCoreApplication::translate("Nebulens", "自定义"));
     for (const Preset& preset : PresetManager::builtinPresets()) {
         m_presetCombo->addItem(preset.name);
@@ -564,7 +277,6 @@ void ParamsPanel::setupUI() {
         pageLayout->setContentsMargins(0, 0, 0, 0);
         auto* scroll = new QScrollArea(page);
         scroll->setObjectName("paramsScrollArea");
-        scroll->setFrameShape(QFrame::NoFrame);
         scroll->setWidgetResizable(true);
         scroll->setHorizontalScrollBarPolicy(Qt::ScrollBarAlwaysOff);
         auto* content = new QWidget(scroll);
@@ -574,7 +286,7 @@ void ParamsPanel::setupUI() {
         auto* contentLayout = new QVBoxLayout(content);
         contentLayout->setContentsMargins(
             StyleTokens::Spacing::kPanelPadding,
-            0,
+            StyleTokens::Spacing::kBase,
             StyleTokens::Spacing::kPanelPadding,
             StyleTokens::Spacing::kSectionGap);
         contentLayout->setSpacing(0);
@@ -591,7 +303,7 @@ void ParamsPanel::setupUI() {
 
     m_assetsGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "素材与序列"), true);
-    auto* assetsLayout = sectionLayout(m_assetsGroup);
+    auto* assetsLayout = new QVBoxLayout(m_assetsGroup);
     auto* assetsSummary = new QLabel(
         QCoreApplication::translate("Nebulens",
             "底部胶片带管理 Light 素材。点击缩略图查看源文件，"
@@ -625,7 +337,7 @@ void ParamsPanel::setupUI() {
 
     m_lightCalibrationGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "镜头与传感器"), true);
-    auto* lightCalibrationLayout = sectionLayout(m_lightCalibrationGroup);
+    auto* lightCalibrationLayout = new QVBoxLayout(m_lightCalibrationGroup);
     auto* linearNote = new QLabel(
         QCoreApplication::translate("Nebulens",
             "当前场景使用 LibRaw 线性 16-bit 解码，并在处理阶段完成"
@@ -644,65 +356,80 @@ void ParamsPanel::setupUI() {
         QCoreApplication::translate("Nebulens", "校准帧"), true);
     m_calibrationGroup->setObjectName(QStringLiteral("calibrationGroup"));
     m_calibrationGroup->setVisible(false);
-    auto* calibrationLayout = sectionLayout(m_calibrationGroup);
-    calibrationLayout->setSpacing(StyleTokens::Spacing::kBase);
+    auto* calibrationLayout = new QVBoxLayout(m_calibrationGroup);
+    calibrationLayout->setSpacing(7);
 
-    m_calibrationStatus = new QLabel(m_calibrationGroup);
-    m_calibrationStatus->setObjectName(QStringLiteral("calibrationStatus"));
-    m_calibrationStatus->setWordWrap(true);
-    m_calibrationStatus->setTextFormat(Qt::PlainText);
-    m_calibrationStatus->setProperty(StyleTokens::Properties::kTextRole,
-                                    StyleTokens::Properties::kSecondary);
-    calibrationLayout->addWidget(m_calibrationStatus);
+    auto* calibrationNote = new QLabel(
+        QCoreApplication::translate("Nebulens",
+            "Light 主帧在底部素材胶片带导入。\n"
+            "每类可使用一组 RAW 原片，或一个由 Nebulens 生成的 "
+            ".spmaster，二者自动互斥。\n"
+            "生成 Master Flat 时，Bias 与 Dark Flat 选择一种；"
+            "每组 RAW 至少 3 张，建议 10–20 张。"),
+        m_calibrationGroup);
+    calibrationNote->setWordWrap(true);
+    setRole(calibrationNote, "note");
+    calibrationLayout->addWidget(calibrationNote);
 
+    // A raw group and its project Master represent the same calibration
+    // source. The two import actions share one status label and selecting one
+    // clears the other, so an ambiguous configuration cannot be created here.
     auto addCalibrationRow = [this, calibrationLayout](
-                                 const char* roleKey,
+                                 const char* role,
                                  const QString& name,
                                  const QString& purpose,
                                  QStringList& paths,
                                  QString& masterPath,
                                  QLabel*& sourceLabel,
                                  QPushButton*& clearButton) {
-        const QString key = QStringLiteral("calibration") + QString::fromLatin1(roleKey);
-        auto* rowWidget = new QWidget(m_calibrationGroup);
-        rowWidget->setObjectName(key + QStringLiteral("Row"));
-        auto* row = new QHBoxLayout(rowWidget);
-        row->setContentsMargins(0, 0, 0, 0);
-        row->setSpacing(StyleTokens::Spacing::kBase);
+        const QString key = QStringLiteral("calibration") + QString::fromLatin1(role);
+        auto* row = new QHBoxLayout();
+        row->setSpacing(6);
 
-        auto* summary = new QVBoxLayout();
-        summary->setSpacing(0);
-        auto* nameLabel = new QLabel(name, rowWidget);
-        summary->addWidget(nameLabel);
-        sourceLabel = new QLabel(rowWidget);
+        auto* nameLabel = new QLabel(name, m_calibrationGroup);
+        nameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        setRole(nameLabel, "muted");
+        row->addWidget(nameLabel);
+
+        sourceLabel = new QLabel(QCoreApplication::translate("Nebulens", "未选择"), m_calibrationGroup);
         sourceLabel->setObjectName(key + QStringLiteral("Source"));
+        sourceLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         sourceLabel->setTextFormat(Qt::PlainText);
+        sourceLabel->setMinimumWidth(44);
+        sourceLabel->setSizePolicy(
+            QSizePolicy::Ignored, QSizePolicy::Preferred);
         setRole(sourceLabel, "muted");
-        summary->addWidget(sourceLabel);
-        row->addLayout(summary, 1);
+        row->addWidget(sourceLabel, 1);
 
-        auto* rawButton = new QPushButton(QStringLiteral("RAW"), rowWidget);
+        auto* rawButton = new QPushButton(QStringLiteral("RAW"), m_calibrationGroup);
         rawButton->setObjectName(key + QStringLiteral("Raw"));
         rawButton->setProperty(StyleTokens::Properties::kSizeRole,
                                "compactText");
-        rawButton->setMinimumWidth(48);
+        rawButton->setFixedSize(54, 28);
         rawButton->setToolTip(
             QCoreApplication::translate("Nebulens", "导入%1 RAW 原片组：%2").arg(name, purpose));
         rawButton->setAccessibleName(rawButton->toolTip());
         row->addWidget(rawButton);
 
         auto* masterButton = new QPushButton(
-            QCoreApplication::translate("Nebulens", "主帧"), rowWidget);
+            QCoreApplication::translate("Nebulens", "主帧"), m_calibrationGroup);
         masterButton->setObjectName(key + QStringLiteral("Master"));
         masterButton->setProperty(StyleTokens::Properties::kSizeRole,
                                   "compactText");
-        masterButton->setMinimumWidth(60);
+        masterButton->setFixedSize(54, 28);
         masterButton->setToolTip(QCoreApplication::translate("Nebulens",
             "导入 Nebulens %1（仅支持 .spmaster）").arg(name));
         masterButton->setAccessibleName(masterButton->toolTip());
+        if (&masterPath == &m_masterFlatPath) {
+            masterButton->setToolTip(masterButton->toolTip() + QLatin1Char('\n') +
+                QCoreApplication::translate("Nebulens",
+                    "Nebulens 会读取 .spmaster 内的处理状态。只有已经"
+                    "完成偏移校准并按 CFA phase 分相归一化的 Master Flat "
+                    "才能通过正式预检。"));
+        }
         row->addWidget(masterButton);
 
-        clearButton = new QPushButton(rowWidget);
+        clearButton = new QPushButton(m_calibrationGroup);
         clearButton->setObjectName(key + QStringLiteral("Clear"));
         clearButton->setIcon(
             UiAssets::icon(
@@ -710,12 +437,11 @@ void ParamsPanel::setupUI() {
                 StyleTokens::Colors::fromHex(
                     StyleTokens::Colors::kTextSecondary)));
         clearButton->setIconSize(QSize(16, 16));
-        clearButton->setFixedSize(StyleTokens::Controls::kIconButtonSize,
-                                  StyleTokens::Controls::kIconButtonSize);
+        clearButton->setFixedSize(28, 28);
         clearButton->setToolTip(
             QCoreApplication::translate("Nebulens", "清空已选%1").arg(name));
         clearButton->setAccessibleName(clearButton->toolTip());
-        updateCalibrationSource(sourceLabel, clearButton, paths, masterPath);
+        clearButton->setEnabled(false);
         QStringList* const pathList = &paths;
         QString* const master = &masterPath;
         connect(rawButton, &QPushButton::clicked, this,
@@ -736,8 +462,7 @@ void ParamsPanel::setupUI() {
                 });
         row->addWidget(clearButton);
 
-        calibrationLayout->addWidget(rowWidget);
-        return rowWidget;
+        calibrationLayout->addLayout(row);
     };
 
     addCalibrationRow(
@@ -752,13 +477,13 @@ void ParamsPanel::setupUI() {
         QCoreApplication::translate("Nebulens", "校正暗角、灰尘阴影和像场亮度不均"),
         m_flatFramePaths, m_masterFlatPath,
         m_flatFrameCount, m_flatFrameClear);
-    m_biasFrameRow = addCalibrationRow(
+    addCalibrationRow(
         "Bias",
         QCoreApplication::translate("Nebulens", "偏置场"),
         QCoreApplication::translate("Nebulens", "校正传感器读出偏置，并为平场标定零点"),
         m_biasFramePaths, m_masterBiasPath,
         m_biasFrameCount, m_biasFrameClear);
-    m_darkFlatFrameRow = addCalibrationRow(
+    addCalibrationRow(
         "DarkFlat",
         QCoreApplication::translate("Nebulens", "暗平场"),
         QCoreApplication::translate("Nebulens", "匹配 Flat 曝光，用于替代 Bias 校准平场"),
@@ -773,51 +498,35 @@ void ParamsPanel::setupUI() {
     m_saveGeneratedMastersCheck->setChecked(false);
     m_saveGeneratedMastersCheck->setVisible(false);
     m_saveGeneratedMastersCheck->setEnabled(false);
-    connect(m_saveGeneratedMastersCheck, &QCheckBox::toggled,
+    connect(m_saveGeneratedMastersCheck, &QCheckBox::clicked,
             this, [this]() { emitParamsChanged(); });
     calibrationLayout->addWidget(m_saveGeneratedMastersCheck);
 
-    m_calibrationDetailsButton = new QToolButton(m_calibrationGroup);
-    m_calibrationDetailsButton->setObjectName(QStringLiteral("calibrationDetailsButton"));
-    m_calibrationDetailsButton->setText(
-        QCoreApplication::translate("Nebulens", "校准详情"));
-    m_calibrationDetailsButton->setToolButtonStyle(Qt::ToolButtonTextBesideIcon);
-    m_calibrationDetailsButton->setArrowType(Qt::RightArrow);
-    m_calibrationDetailsButton->setCheckable(true);
-    m_calibrationDetailsButton->setFocusPolicy(Qt::StrongFocus);
-    m_calibrationDetailsButton->setCursor(Qt::PointingHandCursor);
-    m_calibrationDetailsButton->setProperty(StyleTokens::Properties::kVariant,
-                                           StyleTokens::Properties::kGhost);
-    calibrationLayout->addWidget(m_calibrationDetailsButton, 0, Qt::AlignLeft);
-    m_calibrationDetails = new QLabel(
-        QCoreApplication::translate("Nebulens",
-            "每类校准帧可选一组 RAW（至少 3 张，建议 10–20 张），或一个 Nebulens .spmaster。"
-            "Master Flat 必须已完成偏移校准与 CFA 分相归一化；若 Master Dark 已减偏置，亮场仍需偏置场。"
-            "处理前会检查相机、尺寸、ISO、曝光、CFA 和 Master 的校准状态。"),
-        m_calibrationGroup);
-    m_calibrationDetails->setObjectName(QStringLiteral("calibrationDetails"));
-    m_calibrationDetails->setWordWrap(true);
-    setRole(m_calibrationDetails, "note");
-    calibrationLayout->addWidget(m_calibrationDetails);
-    connect(m_calibrationDetailsButton, &QToolButton::toggled, this, [this](bool expanded) {
-        m_calibrationDetailsButton->setArrowType(expanded ? Qt::DownArrow : Qt::RightArrow);
-        m_calibrationDetails->setVisible(expanded && m_calibrationGroup->isChecked());
-    });
+    m_calibrationStatus = new QLabel(m_calibrationGroup);
+    m_calibrationStatus->setObjectName(QStringLiteral("calibrationStatus"));
+    m_calibrationStatus->setWordWrap(true);
+    m_calibrationStatus->setTextFormat(Qt::PlainText);
+    setRole(m_calibrationStatus, "calibrationStatus");
+    calibrationLayout->addWidget(m_calibrationStatus);
     updateCalibrationStatus();
 
     stackPageLayout->addWidget(m_calibrationGroup);
 
     // 对齐组（默认展开）
     m_alignGroup = createCollapsibleGroup(QCoreApplication::translate("Nebulens", "对齐"), true);
-    auto* alignLayout = sectionLayout(m_alignGroup);
+    auto* alignLayout = new QVBoxLayout(m_alignGroup);
+    alignLayout->setSpacing(8);
 
     auto* refRow = new QHBoxLayout();
-    refRow->setSpacing(StyleTokens::Controls::kFormRowGap);
     auto* refLabel = new QLabel(QCoreApplication::translate("Nebulens", "参考帧:"), m_alignGroup);
+    refLabel->setFixedWidth(formLabelWidth());
+    refLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(refLabel, "muted");
     refRow->addWidget(refLabel);
     m_refFrame = new QComboBox(m_alignGroup);
     m_refFrame->setObjectName(QStringLiteral("referenceFrameCombo"));
-    setupFormLabel(refLabel, m_refFrame);
+    m_refFrame->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+    refLabel->setBuddy(m_refFrame);
     updateRefFrameList({});
     connect(m_refFrame, &QComboBox::activated, this, [this](int index) {
         const QString choice = m_refFrame->itemData(index).toString();
@@ -833,14 +542,16 @@ void ParamsPanel::setupUI() {
 
     // 堆栈组（默认展开）
     m_stackGroup = createCollapsibleGroup(QCoreApplication::translate("Nebulens", "堆栈与地景"), true);
-    auto* stackLayout = sectionLayout(m_stackGroup);
+    auto* stackLayout = new QVBoxLayout(m_stackGroup);
+    stackLayout->setSpacing(8);
 
     auto* algoRow = new QHBoxLayout();
-    algoRow->setSpacing(StyleTokens::Controls::kFormRowGap);
     auto* algoLabel = new QLabel(QCoreApplication::translate("Nebulens", "算法:"), m_stackGroup);
+    algoLabel->setFixedWidth(formLabelWidth());
+    algoLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(algoLabel, "muted");
     algoRow->addWidget(algoLabel);
     m_stackAlgorithm = new QComboBox(m_stackGroup);
-    setupFormLabel(algoLabel, m_stackAlgorithm);
     m_stackAlgorithm->addItems({QCoreApplication::translate("Nebulens", "中位数 Median"),
                                 QCoreApplication::translate("Nebulens", "平均值 Mean"),
                                 "Kappa-Sigma", "Winsorized"});
@@ -866,20 +577,29 @@ void ParamsPanel::setupUI() {
     m_stackMethodDescription->setMinimumHeight(58);
     stackLayout->addWidget(m_stackMethodDescription);
 
+    auto* kappaRow = new QHBoxLayout();
     m_kappaNameLabel = new QLabel(QCoreApplication::translate("Nebulens", "κ值:"), m_stackGroup);
+    m_kappaNameLabel->setFixedWidth(formLabelWidth());
+    m_kappaNameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(m_kappaNameLabel, "muted");
     m_kappaNameLabel->setToolTip(QCoreApplication::translate("Nebulens", "κ (kappa)：异常值剔除阈值系数\n"
         "• 值越小，剔除越严格，可能误删微弱星点\n"
         "• 值越大，保留越多，可能残留飞机轨迹\n"
         "• 推荐值：2.0~3.0，深空常用 2.5"));
+    kappaRow->addWidget(m_kappaNameLabel);
     m_kappaSlider = createSlider(10, 50, 25);
+    m_kappaSlider->setMinimumWidth(96);
     m_kappaSlider->setToolTip(QCoreApplication::translate("Nebulens", "拖动调整 κ 值，值越小剔除越严格"));
     connect(m_kappaSlider, &QSlider::valueChanged, this, [this](int v) {
         m_kappaLabel->setText(QString::number(v / 10.0, 'f', 1));
-        onSliderValueChanged(v);
     });
     connect(m_kappaSlider, &QSlider::sliderReleased, this, &ParamsPanel::onSliderReleased);
+    kappaRow->addWidget(m_kappaSlider, 1);
     m_kappaLabel = new QLabel("2.5", m_stackGroup);
-    addSliderRow(stackLayout, m_kappaNameLabel, m_kappaSlider, m_kappaLabel);
+    setRole(m_kappaLabel, "value");
+    m_kappaLabel->setMinimumWidth(24);
+    kappaRow->addWidget(m_kappaLabel);
+    stackLayout->addLayout(kappaRow);
     updateStackMethodDescription();
 
     m_autoRejectQualityCheck = new CompactToggle(
@@ -913,11 +633,9 @@ void ParamsPanel::setupUI() {
 
     // 模式选择
     auto* modeRow = new QHBoxLayout();
-    modeRow->setSpacing(StyleTokens::Controls::kFormRowGap);
     m_skyGroundMode = new QComboBox(m_stackGroup);
     m_skyGroundMode->setObjectName(QStringLiteral("skyGroundModeCombo"));
-    m_skyGroundMode->addItem(QCoreApplication::translate("Nebulens", "自动"));
-    m_skyGroundMode->addItem(QCoreApplication::translate("Nebulens", "蒙版"));
+    m_skyGroundMode->addItems({"自动检测", "用户蒙版"});
     m_skyGroundMode->setEnabled(false);
     connect(m_skyGroundMode, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this](int index) {
         Q_UNUSED(index)
@@ -926,7 +644,9 @@ void ParamsPanel::setupUI() {
         emitParamsChanged();
     });
     m_skyGroundModeLabel = new QLabel(QCoreApplication::translate("Nebulens", "模式:"), m_stackGroup);
-    setupFormLabel(m_skyGroundModeLabel, m_skyGroundMode);
+    m_skyGroundModeLabel->setFixedWidth(formLabelWidth());
+    m_skyGroundModeLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(m_skyGroundModeLabel, "muted");
     modeRow->addWidget(m_skyGroundModeLabel);
     modeRow->addWidget(m_skyGroundMode, 1);
     stackLayout->addLayout(modeRow);
@@ -959,30 +679,36 @@ void ParamsPanel::setupUI() {
     stackLayout->addLayout(btnRow);
 
     m_maskPathLabel = new QLabel(m_stackGroup);
-    m_maskPathLabel->setTextFormat(Qt::PlainText);
-    m_maskPathLabel->setWordWrap(true);
-    m_maskPathLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_maskPathLabel->setVisible(false);
     setRole(m_maskPathLabel, "muted");
     stackLayout->addWidget(m_maskPathLabel);
 
     // 羽化宽度
+    auto* featherRow = new QHBoxLayout();
     m_featherSlider = createSlider(0, 50, 20);
     m_featherSlider->setEnabled(false);
+    m_featherSlider->setMinimumWidth(96);
     m_featherLabel = new QLabel("20 px", m_stackGroup);
+    setRole(m_featherLabel, "value");
+    m_featherLabel->setMinimumWidth(38);
     connect(m_featherSlider, &QSlider::valueChanged, this, [this](int value) {
         m_featherLabel->setText(QString("%1 px").arg(value));
         onSliderValueChanged(value);
     });
     connect(m_featherSlider, &QSlider::sliderReleased, this, &ParamsPanel::onSliderReleased);
     m_featherNameLabel = new QLabel(QCoreApplication::translate("Nebulens", "羽化:"), m_stackGroup);
-    addSliderRow(stackLayout, m_featherNameLabel, m_featherSlider, m_featherLabel);
+    m_featherNameLabel->setFixedWidth(formLabelWidth());
+    m_featherNameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(m_featherNameLabel, "muted");
+    featherRow->addWidget(m_featherNameLabel);
+    featherRow->addWidget(m_featherSlider, 1);
+    featherRow->addWidget(m_featherLabel);
+    stackLayout->addLayout(featherRow);
 
     // Ground frames are deliberately not aligned to the sky. Average is the
     // stable default; the other modes are useful when local motion or absolute
     // sharpness matters more than foreground noise.
-    auto* groundMethodRow = new QVBoxLayout();
-    groundMethodRow->setSpacing(StyleTokens::Spacing::kMicro);
+    auto* groundMethodRow = new QHBoxLayout();
     m_groundStackMethod = new QComboBox(m_stackGroup);
     m_groundStackMethod->addItem(QCoreApplication::translate("Nebulens", "平均降噪（推荐）"), "average");
     m_groundStackMethod->addItem(QCoreApplication::translate("Nebulens", "参考帧（单帧）"), "reference");
@@ -995,16 +721,22 @@ void ParamsPanel::setupUI() {
             this, &ParamsPanel::onComboChanged);
     m_groundStackNameLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "地景合成:"), m_stackGroup);
-    setupFormLabel(m_groundStackNameLabel, m_groundStackMethod, false);
+    m_groundStackNameLabel->setFixedWidth(formLabelWidth());
+    m_groundStackNameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(m_groundStackNameLabel, "muted");
     groundMethodRow->addWidget(m_groundStackNameLabel);
     groundMethodRow->addWidget(m_groundStackMethod, 1);
     stackLayout->addLayout(groundMethodRow);
 
+    auto* groundDetailRow = new QHBoxLayout();
     m_groundDetailSlider = createSlider(0, 70, 40);
     m_groundDetailSlider->setEnabled(false);
+    m_groundDetailSlider->setMinimumWidth(96);
     m_groundDetailSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "恢复山体和建筑的纹理与中尺度清晰度；值过高会同时增强地景噪声"));
     m_groundDetailLabel = new QLabel("40%", m_stackGroup);
+    setRole(m_groundDetailLabel, "value");
+    m_groundDetailLabel->setMinimumWidth(32);
     connect(m_groundDetailSlider, &QSlider::valueChanged, this,
             [this](int value) {
                 m_groundDetailLabel->setText(QString::number(value) + "%");
@@ -1014,14 +746,21 @@ void ParamsPanel::setupUI() {
             this, &ParamsPanel::onSliderReleased);
     m_groundDetailNameLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "地景细节:"), m_stackGroup);
-    addSliderRow(stackLayout, m_groundDetailNameLabel, m_groundDetailSlider, m_groundDetailLabel);
+    m_groundDetailNameLabel->setFixedWidth(formLabelWidth());
+    m_groundDetailNameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(m_groundDetailNameLabel, "muted");
+    groundDetailRow->addWidget(m_groundDetailNameLabel);
+    groundDetailRow->addWidget(m_groundDetailSlider, 1);
+    groundDetailRow->addWidget(m_groundDetailLabel);
+    stackLayout->addLayout(groundDetailRow);
 
     stackPageLayout->addWidget(m_stackGroup);
 
     m_starTrailGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "星轨合成"), true);
     m_starTrailGroup->setVisible(false);
-    auto* starTrailLayout = sectionLayout(m_starTrailGroup);
+    auto* starTrailLayout = new QVBoxLayout(m_starTrailGroup);
+    starTrailLayout->setSpacing(10);
 
     auto* starTrailNote = new QLabel(
         QCoreApplication::translate("Nebulens",
@@ -1031,12 +770,19 @@ void ParamsPanel::setupUI() {
     setRole(starTrailNote, "noteWarm");
     starTrailLayout->addWidget(starTrailNote);
 
+    auto* cometRow = new QHBoxLayout();
     auto* cometName = new QLabel(
         QCoreApplication::translate("Nebulens", "彗星拖尾:"), m_starTrailGroup);
+    cometName->setFixedWidth(formLabelWidth());
+    cometName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(cometName, "muted");
     m_starTrailCometSlider = createSlider(0, 100, 0);
+    m_starTrailCometSlider->setMinimumWidth(96);
     m_starTrailCometSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "0% 为每帧等亮的连续星轨；提高后，较早帧逐渐变暗，形成一端明、一端暗的彗星效果"));
     m_starTrailCometLabel = new QLabel("0%", m_starTrailGroup);
+    setRole(m_starTrailCometLabel, "value");
+    m_starTrailCometLabel->setMinimumWidth(32);
     connect(m_starTrailCometSlider, &QSlider::valueChanged, this,
             [this](int value) {
                 m_starTrailCometLabel->setText(QString::number(value) + "%");
@@ -1047,7 +793,10 @@ void ParamsPanel::setupUI() {
             });
     connect(m_starTrailCometSlider, &QSlider::sliderReleased,
             this, &ParamsPanel::onSliderReleased);
-    addSliderRow(starTrailLayout, cometName, m_starTrailCometSlider, m_starTrailCometLabel);
+    cometRow->addWidget(cometName);
+    cometRow->addWidget(m_starTrailCometSlider, 1);
+    cometRow->addWidget(m_starTrailCometLabel);
+    starTrailLayout->addLayout(cometRow);
 
     m_starTrailReverseCheck = new CompactToggle(
         QCoreApplication::translate("Nebulens", "反转彗星方向"), m_starTrailGroup);
@@ -1071,14 +820,16 @@ void ParamsPanel::setupUI() {
     m_timelapseGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "滑动窗口降噪"), true);
     m_timelapseGroup->setVisible(false);
-    auto* timelapseLayout = sectionLayout(m_timelapseGroup);
+    auto* timelapseLayout = new QVBoxLayout(m_timelapseGroup);
+    timelapseLayout->setSpacing(10);
 
     auto* windowRow = new QHBoxLayout();
-    windowRow->setSpacing(StyleTokens::Controls::kFormRowGap);
     auto* windowLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "邻近窗口:"), m_timelapseGroup);
+    windowLabel->setFixedWidth(formLabelWidth());
+    windowLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(windowLabel, "muted");
     m_timelapseWindow = new QComboBox(m_timelapseGroup);
-    setupFormLabel(windowLabel, m_timelapseWindow);
     m_timelapseWindow->addItem(QCoreApplication::translate("Nebulens", "3 帧（更快）"), 3);
     m_timelapseWindow->addItem(QCoreApplication::translate("Nebulens", "5 帧（更干净）"), 5);
     m_timelapseWindow->setCurrentIndex(1);
@@ -1091,12 +842,19 @@ void ParamsPanel::setupUI() {
     windowRow->addWidget(m_timelapseWindow, 1);
     timelapseLayout->addLayout(windowRow);
 
+    auto* temporalStrengthRow = new QHBoxLayout();
     auto* temporalStrengthName = new QLabel(
         QCoreApplication::translate("Nebulens", "时域强度:"), m_timelapseGroup);
+    temporalStrengthName->setFixedWidth(formLabelWidth());
+    temporalStrengthName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(temporalStrengthName, "muted");
+    temporalStrengthRow->addWidget(temporalStrengthName);
     m_timelapseStrengthSlider = createSlider(0, 100, 80);
     m_timelapseStrengthSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "控制邻近帧对当前帧的贡献；值越高降噪越强，动态云层应适当降低"));
     m_timelapseStrengthLabel = new QLabel("80%", m_timelapseGroup);
+    setRole(m_timelapseStrengthLabel, "value");
+    m_timelapseStrengthLabel->setMinimumWidth(32);
     connect(m_timelapseStrengthSlider, &QSlider::valueChanged, this,
             [this](int value) {
                 m_timelapseStrengthLabel->setText(QString::number(value) + "%");
@@ -1104,15 +862,23 @@ void ParamsPanel::setupUI() {
             });
     connect(m_timelapseStrengthSlider, &QSlider::sliderReleased,
             this, &ParamsPanel::onSliderReleased);
-    addSliderRow(timelapseLayout, temporalStrengthName, m_timelapseStrengthSlider,
-                 m_timelapseStrengthLabel);
+    temporalStrengthRow->addWidget(m_timelapseStrengthSlider, 1);
+    temporalStrengthRow->addWidget(m_timelapseStrengthLabel);
+    timelapseLayout->addLayout(temporalStrengthRow);
 
+    auto* motionProtectionRow = new QHBoxLayout();
     auto* motionProtectionName = new QLabel(
         QCoreApplication::translate("Nebulens", "动态内容保护:"), m_timelapseGroup);
+    motionProtectionName->setFixedWidth(formLabelWidth());
+    motionProtectionName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(motionProtectionName, "muted");
+    motionProtectionRow->addWidget(motionProtectionName);
     m_timelapseMotionProtectionSlider = createSlider(0, 100, 75);
     m_timelapseMotionProtectionSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "在云层、草木、灯光等变化区域降低邻帧贡献，并偏向保留目标帧；值越高保护越强"));
     m_timelapseMotionProtectionLabel = new QLabel("75%", m_timelapseGroup);
+    setRole(m_timelapseMotionProtectionLabel, "value");
+    m_timelapseMotionProtectionLabel->setMinimumWidth(32);
     connect(m_timelapseMotionProtectionSlider, &QSlider::valueChanged, this,
             [this](int value) {
                 m_timelapseMotionProtectionLabel->setText(
@@ -1121,8 +887,9 @@ void ParamsPanel::setupUI() {
             });
     connect(m_timelapseMotionProtectionSlider, &QSlider::sliderReleased,
             this, &ParamsPanel::onSliderReleased);
-    addSliderRow(timelapseLayout, motionProtectionName, m_timelapseMotionProtectionSlider,
-                 m_timelapseMotionProtectionLabel);
+    motionProtectionRow->addWidget(m_timelapseMotionProtectionSlider, 1);
+    motionProtectionRow->addWidget(m_timelapseMotionProtectionLabel);
+    timelapseLayout->addLayout(motionProtectionRow);
 
     auto* motionProtectionNote = new QLabel(
         QCoreApplication::translate("Nebulens",
@@ -1153,25 +920,36 @@ void ParamsPanel::setupUI() {
     // 基础调整与快速预览共用同一套参数和收尾处理管线。
     m_basicAdjustGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "基础调色"), true);
-    auto* basicAdjustLayout = sectionLayout(m_basicAdjustGroup);
+    auto* basicAdjustLayout = new QVBoxLayout(m_basicAdjustGroup);
+    basicAdjustLayout->setSpacing(7);
 
     auto addSectionLabel = [this, basicAdjustLayout](const QString& text) {
         auto* label = new QLabel(text, m_basicAdjustGroup);
         setRole(label, "muted");
-        label->setContentsMargins(0, StyleTokens::Spacing::kMicro, 0, 0);
+        label->setContentsMargins(0, 5, 0, 0);
         basicAdjustLayout->addWidget(label);
     };
     auto addAdjustmentRow = [this, basicAdjustLayout](
                                 const QString& name, int minimum, int maximum,
                                 QSlider*& slider, QLabel*& valueLabel,
                                 const QString& tooltip, bool exposure = false) {
+        auto* row = new QHBoxLayout();
+        row->setSpacing(8);
         auto* nameLabel = new QLabel(name, m_basicAdjustGroup);
+        nameLabel->setFixedWidth(formLabelWidth());
+        nameLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+        setRole(nameLabel, "muted");
         nameLabel->setToolTip(tooltip);
+        row->addWidget(nameLabel);
         slider = createSlider(minimum, maximum, 0);
+        slider->setMinimumWidth(96);
         slider->setToolTip(tooltip);
         valueLabel = new QLabel(
             exposure ? exposureText(0) : signedAdjustmentText(0),
             m_basicAdjustGroup);
+        setRole(valueLabel, "value");
+        valueLabel->setMinimumWidth(exposure ? 48 : 30);
+        valueLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
         QLabel* const capturedLabel = valueLabel;
         connect(slider, &QSlider::valueChanged, this,
                 [this, capturedLabel, exposure](int value) {
@@ -1182,7 +960,9 @@ void ParamsPanel::setupUI() {
                 });
         connect(slider, &QSlider::sliderReleased,
                 this, &ParamsPanel::onSliderReleased);
-        addSliderRow(basicAdjustLayout, nameLabel, slider, valueLabel);
+        row->addWidget(slider, 1);
+        row->addWidget(valueLabel);
+        basicAdjustLayout->addLayout(row);
     };
 
     addSectionLabel(QCoreApplication::translate("Nebulens", "白平衡"));
@@ -1197,8 +977,6 @@ void ParamsPanel::setupUI() {
     addAdjustmentRow(QCoreApplication::translate("Nebulens", "曝光"), -50, 50,
                      m_exposureSlider, m_exposureLabel,
                      QCoreApplication::translate("Nebulens", "整体曝光补偿，范围 -5.0 EV 到 +5.0 EV"), true);
-    m_exposureSlider->setObjectName(QStringLiteral("advancedExposureSlider"));
-    m_exposureLabel->setObjectName(QStringLiteral("advancedExposureValue"));
     addAdjustmentRow(QCoreApplication::translate("Nebulens", "对比度"), -100, 100,
                      m_contrastSlider, m_contrastLabel,
                      QCoreApplication::translate("Nebulens", "围绕中间调压缩或扩展明暗层次"));
@@ -1231,27 +1009,32 @@ void ParamsPanel::setupUI() {
 
     // 自动优化组（默认展开）
     m_optimizeGroup = createCollapsibleGroup(QCoreApplication::translate("Nebulens", "降噪与增强"), true);
-    auto* optimizeLayout = sectionLayout(m_optimizeGroup);
+    auto* optimizeLayout = new QVBoxLayout(m_optimizeGroup);
+    optimizeLayout->setSpacing(8);
 
+    auto* noiseReductionRow = new QHBoxLayout();
     m_noiseReductionCheck = new CompactToggle(QCoreApplication::translate("Nebulens", "多尺度降噪"), m_optimizeGroup);
+    m_noiseReductionCheck->setMinimumWidth(106);
     m_noiseReductionCheck->setToolTip(QCoreApplication::translate("Nebulens",
         "在线性堆栈结果上抑制亮度和色彩噪声\n"
         "建议在去雾和曲线拉伸之前使用"));
     connect(m_noiseReductionCheck, &QCheckBox::toggled, this, &ParamsPanel::onCheckChanged);
-    optimizeLayout->addWidget(m_noiseReductionCheck);
+    noiseReductionRow->addWidget(m_noiseReductionCheck);
     m_noiseReductionSlider = createSlider(0, 70, 30);
     m_noiseReductionSlider->setEnabled(false);
+    m_noiseReductionSlider->setMinimumWidth(84);
     m_noiseReductionLabel = new QLabel("30%", m_optimizeGroup);
+    setRole(m_noiseReductionLabel, "value");
+    m_noiseReductionLabel->setMinimumWidth(32);
     m_noiseReductionSlider->setToolTip(QCoreApplication::translate("Nebulens", "降噪强度：0 为保留全部细节，70 为最强"));
     connect(m_noiseReductionSlider, &QSlider::valueChanged, this, [this](int value) {
         m_noiseReductionLabel->setText(QString("%1%").arg(value));
         onSliderValueChanged(value);
     });
     connect(m_noiseReductionSlider, &QSlider::sliderReleased, this, &ParamsPanel::onSliderReleased);
-    const QString strengthText = QCoreApplication::translate("Nebulens", "强度:");
-    m_noiseReductionSlider->setAccessibleName(m_noiseReductionCheck->text());
-    addSliderRow(optimizeLayout, new QLabel(strengthText, m_optimizeGroup),
-                 m_noiseReductionSlider, m_noiseReductionLabel);
+    noiseReductionRow->addWidget(m_noiseReductionSlider, 1);
+    noiseReductionRow->addWidget(m_noiseReductionLabel);
+    optimizeLayout->addLayout(noiseReductionRow);
 
     m_modifiedCameraColorCheck = new CompactToggle(
         QCoreApplication::translate("Nebulens", "BCF 改机色彩还原"), m_optimizeGroup);
@@ -1265,9 +1048,15 @@ void ParamsPanel::setupUI() {
             });
     optimizeLayout->addWidget(m_modifiedCameraColorCheck);
 
+    auto* modifiedStrengthRow = new QHBoxLayout();
     auto* modifiedStrengthName = new QLabel(
         QCoreApplication::translate("Nebulens", "校正强度"), m_optimizeGroup);
+    modifiedStrengthName->setFixedWidth(formLabelWidth());
+    modifiedStrengthName->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(modifiedStrengthName, "muted");
+    modifiedStrengthRow->addWidget(modifiedStrengthName);
     m_modifiedCameraColorStrengthSlider = createSlider(0, 100, 100);
+    m_modifiedCameraColorStrengthSlider->setMinimumWidth(84);
     m_modifiedCameraColorStrengthSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "0 为保留原始改机色偏，100 为完整回归中性色彩"));
     connect(m_modifiedCameraColorStrengthSlider, &QSlider::valueChanged,
@@ -1278,9 +1067,13 @@ void ParamsPanel::setupUI() {
             });
     connect(m_modifiedCameraColorStrengthSlider, &QSlider::sliderReleased,
             this, &ParamsPanel::onSliderReleased);
+    modifiedStrengthRow->addWidget(
+        m_modifiedCameraColorStrengthSlider, 1);
     m_modifiedCameraColorStrengthLabel = new QLabel("100%", m_optimizeGroup);
-    addSliderRow(optimizeLayout, modifiedStrengthName, m_modifiedCameraColorStrengthSlider,
-                 m_modifiedCameraColorStrengthLabel);
+    setRole(m_modifiedCameraColorStrengthLabel, "value");
+    m_modifiedCameraColorStrengthLabel->setMinimumWidth(32);
+    modifiedStrengthRow->addWidget(m_modifiedCameraColorStrengthLabel);
+    optimizeLayout->addLayout(modifiedStrengthRow);
 
     auto* modifiedSampleRow = new QHBoxLayout();
     m_modifiedCameraColorMode = new QComboBox(m_optimizeGroup);
@@ -1288,7 +1081,6 @@ void ParamsPanel::setupUI() {
     m_modifiedCameraColorMode->addItem(QCoreApplication::translate("Nebulens", "手动灰点"));
     m_modifiedCameraColorMode->setToolTip(QCoreApplication::translate("Nebulens",
         "自动模式从中性天空估计；手动模式从预览中选择应为灰色的区域"));
-    m_modifiedCameraColorMode->setAccessibleName(m_modifiedCameraColorMode->toolTip());
     connect(m_modifiedCameraColorMode,
             QOverload<int>::of(&QComboBox::currentIndexChanged),
             this, [this](int index) {
@@ -1329,24 +1121,29 @@ void ParamsPanel::setupUI() {
     optimizeLayout->addWidget(m_modifiedCameraGrayPointStatus);
     updateModifiedCameraColorControls();
 
+    auto* dewarpRow = new QHBoxLayout();
     m_dewarpCheck = new CompactToggle(QCoreApplication::translate("Nebulens", "去雾"), m_optimizeGroup);
+    m_dewarpCheck->setMinimumWidth(106);
     m_dewarpCheck->setEnabled(true);
     m_dewarpCheck->setToolTip(QCoreApplication::translate("Nebulens",
         "亮度引导的 Dark Channel Prior 去雾\n"
         "适合明显薄雾；银河暗尘丰富时建议关闭"));
     connect(m_dewarpCheck, &QCheckBox::toggled, this, &ParamsPanel::onCheckChanged);
-    optimizeLayout->addWidget(m_dewarpCheck);
+    dewarpRow->addWidget(m_dewarpCheck);
     m_dewarpSlider = createSlider(0, 100, 30);
     m_dewarpSlider->setEnabled(true);
+    m_dewarpSlider->setMinimumWidth(84);
     m_dewarpLabel = new QLabel("30%", m_optimizeGroup);
+    setRole(m_dewarpLabel, "value");
+    m_dewarpLabel->setMinimumWidth(32);
     connect(m_dewarpSlider, &QSlider::valueChanged, this, [this](int value) {
         m_dewarpLabel->setText(QString("%1%").arg(value));
         onSliderValueChanged(value);
     });
     connect(m_dewarpSlider, &QSlider::sliderReleased, this, &ParamsPanel::onSliderReleased);
-    m_dewarpSlider->setAccessibleName(m_dewarpCheck->text());
-    addSliderRow(optimizeLayout, new QLabel(strengthText, m_optimizeGroup),
-                 m_dewarpSlider, m_dewarpLabel);
+    dewarpRow->addWidget(m_dewarpSlider, 1);
+    dewarpRow->addWidget(m_dewarpLabel);
+    optimizeLayout->addLayout(dewarpRow);
 
     m_stretchCheck = new CompactToggle(QCoreApplication::translate("Nebulens", "曲线拉伸"), m_optimizeGroup);
     m_stretchCheck->setEnabled(true);
@@ -1361,7 +1158,8 @@ void ParamsPanel::setupUI() {
     // 星点修饰沿用普通无框分区，不再额外绘制标题卡片。
     m_starReduceGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "星点修饰"), true);
-    auto* starLayout = sectionLayout(m_starReduceGroup);
+    auto* starLayout = new QVBoxLayout(m_starReduceGroup);
+    starLayout->setSpacing(10);
 
     auto* defringeRow = new QHBoxLayout();
     m_starDefringeCheck = new CompactToggle(
@@ -1374,11 +1172,20 @@ void ParamsPanel::setupUI() {
     defringeRow->addWidget(m_starDefringeCheck);
     starLayout->addLayout(defringeRow);
 
+    auto* defringeStrengthRow = new QHBoxLayout();
     auto* defringeStrengthLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "去边强度:"), m_starReduceGroup);
+    defringeStrengthLabel->setFixedWidth(formLabelWidth());
+    defringeStrengthLabel->setAlignment(
+        Qt::AlignRight | Qt::AlignVCenter);
+    setRole(defringeStrengthLabel, "muted");
+    defringeStrengthRow->addWidget(defringeStrengthLabel);
     m_starDefringeSlider = createSlider(0, 100, 55);
     m_starDefringeSlider->setEnabled(false);
+    m_starDefringeSlider->setMinimumWidth(96);
     m_starDefringeLabel = new QLabel("55%", m_starReduceGroup);
+    setRole(m_starDefringeLabel, "value");
+    m_starDefringeLabel->setMinimumWidth(32);
     m_starDefringeLabel->setEnabled(false);
     m_starDefringeSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "40-60 适合普通镜头色差；更高强度用于明显的蓝紫星翼\n"
@@ -1390,7 +1197,9 @@ void ParamsPanel::setupUI() {
             });
     connect(m_starDefringeSlider, &QSlider::sliderReleased,
             this, &ParamsPanel::onSliderReleased);
-    addSliderRow(starLayout, defringeStrengthLabel, m_starDefringeSlider, m_starDefringeLabel);
+    defringeStrengthRow->addWidget(m_starDefringeSlider, 1);
+    defringeStrengthRow->addWidget(m_starDefringeLabel);
+    starLayout->addLayout(defringeStrengthRow);
 
     auto* starRow = new QHBoxLayout();
     m_starReduceCheck = new CompactToggle(QCoreApplication::translate("Nebulens", "启用缩星"), m_starReduceGroup);
@@ -1402,13 +1211,21 @@ void ParamsPanel::setupUI() {
     starRow->addWidget(m_starReduceCheck);
     starLayout->addLayout(starRow);
 
-    auto* strengthLabel = new QLabel(strengthText, m_starReduceGroup);
+    auto* strengthRow = new QHBoxLayout();
+    auto* strengthLabel = new QLabel(QCoreApplication::translate("Nebulens", "强度:"), m_starReduceGroup);
+    strengthLabel->setFixedWidth(formLabelWidth());
+    strengthLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(strengthLabel, "muted");
     strengthLabel->setToolTip(QCoreApplication::translate("Nebulens",
         "缩星强度：40 温和，70 强烈，90 接近清星\n"
         "请在 100% 预览下判断，过高会损失星点细节"));
+    strengthRow->addWidget(strengthLabel);
     m_starReduceSlider = createSlider(0, 100, 70);
     m_starReduceSlider->setEnabled(false);
+    m_starReduceSlider->setMinimumWidth(96);
     m_starReduceLabel = new QLabel("70%", m_starReduceGroup);
+    setRole(m_starReduceLabel, "value");
+    m_starReduceLabel->setMinimumWidth(32);
     m_starReduceSlider->setToolTip(QCoreApplication::translate("Nebulens",
         "40 温和收紧；70 强烈缩星；90 会清除多数暗弱小星\n"
         "推荐在 100% 预览下调整"));
@@ -1417,8 +1234,9 @@ void ParamsPanel::setupUI() {
         onSliderValueChanged(value);
     });
     connect(m_starReduceSlider, &QSlider::sliderReleased, this, &ParamsPanel::onSliderReleased);
-    m_starReduceSlider->setAccessibleName(m_starReduceCheck->text());
-    addSliderRow(starLayout, strengthLabel, m_starReduceSlider, m_starReduceLabel);
+    strengthRow->addWidget(m_starReduceSlider, 1);
+    strengthRow->addWidget(m_starReduceLabel);
+    starLayout->addLayout(strengthRow);
 
     adjustPageLayout->addWidget(m_starReduceGroup);
     adjustPageLayout->addStretch();
@@ -1426,23 +1244,24 @@ void ParamsPanel::setupUI() {
     // 输出组与其他检查器分区共用同一套无框标题和细分隔线。
     m_outputGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "文件设置"), true);
-    auto* outputLayout = sectionLayout(m_outputGroup);
+    auto* outputLayout = new QVBoxLayout(m_outputGroup);
+    outputLayout->setSpacing(14);
 
     auto* outputForm = new QGridLayout();
     outputForm->setContentsMargins(0, 0, 0, 0);
-    outputForm->setHorizontalSpacing(StyleTokens::Controls::kFormRowGap);
-    outputForm->setVerticalSpacing(StyleTokens::Spacing::kBase);
+    outputForm->setHorizontalSpacing(12);
+    outputForm->setVerticalSpacing(11);
     outputForm->setColumnStretch(1, 1);
 
     auto* formatLabel = new QLabel(QCoreApplication::translate("Nebulens", "文件格式"), m_outputGroup);
+    formatLabel->setFixedWidth(formLabelWidth());
+    formatLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(formatLabel, "muted");
     formatLabel->setToolTip(QCoreApplication::translate("Nebulens", "TIFF 16-bit：最高质量，保留完整动态范围（推荐）\nPNG 8-bit：无损压缩，预览/分享首选"));
     outputForm->addWidget(formatLabel, 0, 0);
     m_outputFormat = new QComboBox(m_outputGroup);
-    setupFormLabel(formatLabel, m_outputFormat);
-    m_outputFormat->addItem(QStringLiteral("TIFF 16-bit"), QStringLiteral("tiff16"));
-    m_outputFormat->addItem(
-        QCoreApplication::translate("Nebulens", "PNG 8-bit (预览)"),
-        QStringLiteral("png8"));
+    m_outputFormat->setObjectName(QStringLiteral("outputFormatCombo"));
+    m_outputFormat->addItems({"TIFF 16-bit", "PNG 8-bit (预览)"});
     m_outputFormat->setToolTip(QCoreApplication::translate("Nebulens", "输出图像格式，TIFF 16-bit 为推荐默认"));
     connect(m_outputFormat, QOverload<int>::of(&QComboBox::currentIndexChanged), this, &ParamsPanel::onComboChanged);
     outputForm->addWidget(m_outputFormat, 0, 1, 1, 2);
@@ -1452,10 +1271,12 @@ void ParamsPanel::setupUI() {
 
     // 输出路径选择
     auto* pathLabel = new QLabel(QCoreApplication::translate("Nebulens", "输出目录"), m_outputGroup);
+    pathLabel->setFixedWidth(formLabelWidth());
+    pathLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
+    setRole(pathLabel, "muted");
     outputForm->addWidget(pathLabel, 1, 0);
     auto* pathEdit = new QLineEdit(m_outputGroup);
     m_outputPath = pathEdit;
-    setupFormLabel(pathLabel, pathEdit);
     pathEdit->setReadOnly(true);
     displayOutputPath(
         pathEdit, defaultOutputPath());
@@ -1486,11 +1307,9 @@ void ParamsPanel::setupUI() {
     outputPageLayout->addWidget(m_outputGroup, 0, Qt::AlignTop);
 
     m_processingReportGroup = createCollapsibleGroup(
-        QCoreApplication::translate("Nebulens", "本机处理报告"), true);
-    auto* reportLayout = sectionLayout(m_processingReportGroup);
+        QCoreApplication::translate("Nebulens", "处理报告"), true);
+    auto* reportLayout = new QVBoxLayout(m_processingReportGroup);
     m_processingReportLabel = new QLabel(m_processingReportGroup);
-    m_processingReportLabel->setTextFormat(Qt::PlainText);
-    m_processingReportLabel->setToolTip(QCoreApplication::translate("Nebulens", "含本机输出路径；对外反馈可使用冲印回执中的匿名诊断。"));
     m_processingReportLabel->setWordWrap(true);
     m_processingReportLabel->setTextInteractionFlags(
         Qt::TextSelectableByMouse | Qt::TextSelectableByKeyboard);
@@ -1501,7 +1320,7 @@ void ParamsPanel::setupUI() {
 
     m_recentResultsGroup = createCollapsibleGroup(
         QCoreApplication::translate("Nebulens", "最近结果"), true);
-    auto* recentLayout = sectionLayout(m_recentResultsGroup);
+    auto* recentLayout = new QVBoxLayout(m_recentResultsGroup);
     m_recentResultsList = new QListWidget(m_recentResultsGroup);
     m_recentResultsList->setMaximumHeight(148);
     m_recentResultsList->setAccessibleName(QCoreApplication::translate("Nebulens", "最近处理结果"));
@@ -1539,15 +1358,16 @@ void ParamsPanel::setupUI() {
                     item->data(Qt::UserRole).toString());
             });
 
+    // 预设操作只属于输出页，避免在堆栈和调整阶段形成持续抢眼的操作栏。
     m_footerBar = new QWidget(this);
     m_footerBar->setObjectName("paramsFooter");
-    m_footerBar->setAttribute(Qt::WA_StyledBackground);
+    m_footerBar->setFixedHeight(52);
     auto* btnLayout = new QHBoxLayout(m_footerBar);
-    btnLayout->setContentsMargins(StyleTokens::Spacing::kBase, StyleTokens::Spacing::kMicro,
-                                  StyleTokens::Spacing::kBase, 0);
+    btnLayout->setContentsMargins(0, StyleTokens::Spacing::kBase, 0, 0);
     btnLayout->setSpacing(8);
 
     m_restoreBtn = new QPushButton(QCoreApplication::translate("Nebulens", "恢复默认"), m_footerBar);
+    m_restoreBtn->setObjectName(QStringLiteral("restoreDefaultsButton"));
     setButtonVariant(m_restoreBtn, "ghost");
     connect(m_restoreBtn, &QPushButton::clicked, this, &ParamsPanel::onRestoreDefaults);
     btnLayout->addWidget(m_restoreBtn);
@@ -1586,6 +1406,19 @@ void ParamsPanel::setupUI() {
         m_starReduceLabel->setEnabled(checked);
     });
 
+    // Keep layout metrics and styling centralized so newly added controls
+    // inherit the same visual system without another inline style block.
+    const auto groups = findChildren<QGroupBox*>();
+    for (QGroupBox* group : groups) {
+        group->setFlat(true);
+        group->setProperty("inspectorSection", true);
+        if (group->layout()) {
+            group->layout()->setContentsMargins(
+                0, StyleTokens::Spacing::kControlGap, 0,
+                StyleTokens::Spacing::kMicro);
+            group->layout()->setSpacing(StyleTokens::Spacing::kControlGap);
+        }
+    }
     const auto buttons = findChildren<QPushButton*>();
     for (QPushButton* button : buttons) {
         if (!button->property("variant").isValid() &&
@@ -1675,18 +1508,20 @@ void ParamsPanel::updateModifiedCameraColorControls() {
 }
 
 QGroupBox* ParamsPanel::createCollapsibleGroup(const QString& title, bool expanded) {
-    auto* group = new PaperSection(title, expanded, this);
+    auto* group = new QGroupBox(title, this);
+    group->setCheckable(true);
+    group->setChecked(expanded);
+    group->setProperty("collapsible", true);
     connect(group, &QGroupBox::toggled,
             this, &ParamsPanel::onGroupToggled);
     return group;
 }
 
-QSlider* ParamsPanel::createSlider(int min, int max, int value) {
+QSlider* ParamsPanel::createSlider(int min, int max, int value, const QString& suffix) {
+    Q_UNUSED(suffix)
     auto* slider = new QSlider(Qt::Horizontal, this);
     slider->setRange(min, max);
     slider->setValue(value);
-    slider->setMinimumWidth(StyleTokens::Controls::kSliderMinimumWidth);
-    slider->setFocusPolicy(Qt::StrongFocus);
     return slider;
 }
 
@@ -1694,8 +1529,14 @@ void ParamsPanel::onGroupToggled(bool checked) {
     auto* group = qobject_cast<QGroupBox*>(sender());
     if (!group) return;
 
+    // The 3px title indicator is styled globally; collapsing only changes the
+    // content visibility and never turns the section into a disabled form.
+    for (auto* child : group->findChildren<QWidget*>(QString(), Qt::FindDirectChildrenOnly)) {
+        child->setVisible(checked);
+    }
     if (checked && group == m_stackGroup) updateSkyGroundControls();
     if (checked && group == m_calibrationGroup) updateCalibrationStatus();
+    group->setMinimumHeight(checked ? 0 : 34);
 }
 
 void ParamsPanel::onSliderValueChanged(int value) {
@@ -1764,7 +1605,6 @@ void ParamsPanel::onRestoreDefaults() {
     m_photometricCheck->setChecked(true);
     // 重置天地分离
     m_skyGroundCheck->setChecked(false);
-    m_skyGroundMode->setCurrentIndex(0);
     m_featherSlider->setValue(20);
     m_groundStackMethod->setCurrentIndex(0);
     m_groundDetailSlider->setValue(40);
@@ -1864,8 +1704,6 @@ void ParamsPanel::recommendStackMethod(int frameCount) {
 }
 
 void ParamsPanel::saveCurrentSettings() {
-    // 处理和关闭窗口仍会自动保存偏好，但不能用复开的文档覆盖它们。
-    if (m_orderSettingsRestored) return;
     QSettings settings("StarProcessor", "App");
     settings.setValue("stackMethod", m_stackAlgorithm->currentIndex());
     settings.setValue("kappaValue", m_kappaSlider->value());
@@ -1915,139 +1753,6 @@ void ParamsPanel::saveCurrentSettings() {
     settings.setValue("starTrailCometStrength", starTrailCometStrength());
     settings.setValue("starTrailReverse", starTrailReverse());
     settings.setValue("starTrailProtectGround", starTrailProtectGround());
-}
-
-void ParamsPanel::captureOrderSettings(PrintOrderDocument& document) const {
-    OrderSettings settings;
-    auto& preset = settings.preset;
-    preset.stackMethod = stackMethod();
-    preset.kappaValue = kappaValue();
-    preset.autoRejectLowQualityFrames = autoRejectLowQualityFrames();
-    preset.photometricNormalizationEnabled = photometricNormalizationEnabled();
-    preset.dewarpEnabled = dewarpEnabled();
-    preset.dewarpStrength = dewarpStrength();
-    preset.noiseReductionEnabled = noiseReductionEnabled();
-    preset.noiseReductionStrength = noiseReductionStrength();
-    preset.modifiedCameraColorEnabled = modifiedCameraColorEnabled();
-    preset.modifiedCameraColorStrength = modifiedCameraColorStrength();
-    preset.stretchEnabled = stretchEnabled();
-    preset.basicAdjustments = basicAdjustmentOptions();
-    preset.starDefringeEnabled = starDefringeEnabled();
-    preset.starDefringeStrength = starDefringeStrength();
-    preset.starReduceEnabled = starReduceEnabled();
-    preset.starReduceStrength = starReduceStrength();
-    preset.outputFormat = outputFormat();
-
-    settings.skyGround = skyGroundSeparationEnabled();
-    settings.skyGroundMode = skyGroundMode() == SkyGroundMask::UserMask
-        ? QStringLiteral("user-mask") : QStringLiteral("auto");
-    settings.feather = featherRadius();
-    settings.groundMethod = groundStackMethod();
-    settings.groundDetail = groundDetailStrength();
-    settings.timelapseWindow = timelapseWindowSize();
-    settings.timelapseStrength = timelapseStrength();
-    settings.timelapseMotionProtection = timelapseMotionProtection();
-    settings.timelapseProtectGround = timelapseProtectGround();
-    settings.starTrailCometStrength = starTrailCometStrength();
-    settings.starTrailReverse = starTrailReverse();
-    settings.starTrailProtectGround = starTrailProtectGround();
-    settings.saveGeneratedMasters = saveGeneratedMasters();
-    settings.modifiedCameraColorMode = modifiedCameraColorMode() ==
-            ModifiedCameraNeutralMode::ManualPoint
-        ? QStringLiteral("manual") : QStringLiteral("auto");
-
-    QJsonObject params;
-    visitOrderSettings(settings, [&params](const char* key, const auto& value,
-                                         const auto&...) {
-        params.insert(QLatin1String(key), QJsonValue(value));
-    });
-    if (hasModifiedCameraGrayPoint()) {
-        params.insert(QStringLiteral("modifiedCameraGrayPointX"), modifiedCameraGrayPointX());
-        params.insert(QStringLiteral("modifiedCameraGrayPointY"), modifiedCameraGrayPointY());
-    }
-    document.params = params;
-    document.dark = m_darkFramePaths;
-    document.flat = m_flatFramePaths;
-    document.bias = m_biasFramePaths;
-    document.darkFlat = m_darkFlatFramePaths;
-    document.masterDark = m_masterDarkPath;
-    document.masterFlat = m_masterFlatPath;
-    document.masterBias = m_masterBiasPath;
-    document.masterDarkFlat = m_masterDarkFlatPath;
-    document.userMask = m_userMaskPath;
-    document.outputDirectory = outputPath();
-}
-
-bool ParamsPanel::validateOrderSettings(const PrintOrderDocument& document,
-                                        QString& error) {
-    OrderSettings settings;
-    return decodeOrderSettings(document.params, settings, error);
-}
-
-void ParamsPanel::restoreOrderSettings(const PrintOrderDocument& document) {
-    // 场景由主窗口先切换。即使没有切换到不同场景，缺省值也不继承旧控件。
-    OrderSettings settings;
-    settings.preset = scenePreset(m_scene);
-    settings.skyGround = m_scene == ProcessingScene::SkyGround;
-    QString error;
-    if (!decodeOrderSettings(document.params, settings, error)) return;
-
-    {
-        const QSignalBlocker panelBlocker(this);
-        m_orderSettingsRestored = true;
-        applyPreset(settings.preset);
-        m_userChangedStackMethod = true;
-
-        m_skyGroundCheck->setChecked(settings.skyGround);
-        m_skyGroundMode->setCurrentIndex(settings.skyGroundMode == "user-mask" ? 1 : 0);
-        m_userMaskPath = document.userMask;
-        m_maskPathLabel->setText(QFileInfo(m_userMaskPath).fileName());
-        m_featherSlider->setValue(settings.feather);
-        m_groundStackMethod->setCurrentIndex(m_groundStackMethod->findData(settings.groundMethod));
-        m_groundDetailSlider->setValue(settings.groundDetail);
-        updateSkyGroundControls();
-
-        m_timelapseWindow->setCurrentIndex(m_timelapseWindow->findData(settings.timelapseWindow));
-        m_timelapseStrengthSlider->setValue(settings.timelapseStrength);
-        m_timelapseMotionProtectionSlider->setValue(settings.timelapseMotionProtection);
-        m_timelapseProtectGroundCheck->setChecked(settings.timelapseProtectGround);
-        m_starTrailCometSlider->setValue(settings.starTrailCometStrength);
-        m_starTrailReverseCheck->setChecked(settings.starTrailReverse);
-        m_starTrailProtectGroundCheck->setChecked(settings.starTrailProtectGround);
-
-        m_modifiedCameraGrayPointX = settings.grayPointX;
-        m_modifiedCameraGrayPointY = settings.grayPointY;
-        m_modifiedCameraColorMode->setCurrentIndex(settings.modifiedCameraColorMode == "manual" ? 1 : 0);
-        updateModifiedCameraColorControls();
-
-        m_darkFramePaths = document.dark;
-        m_flatFramePaths = document.flat;
-        m_biasFramePaths = document.bias;
-        m_darkFlatFramePaths = document.darkFlat;
-        m_masterDarkPath = document.masterDark;
-        m_masterFlatPath = document.masterFlat;
-        m_masterBiasPath = document.masterBias;
-        m_masterDarkFlatPath = document.masterDarkFlat;
-        updateCalibrationSource(m_darkFrameCount, m_darkFrameClear, m_darkFramePaths, m_masterDarkPath);
-        updateCalibrationSource(m_flatFrameCount, m_flatFrameClear, m_flatFramePaths, m_masterFlatPath);
-        updateCalibrationSource(m_biasFrameCount, m_biasFrameClear, m_biasFramePaths, m_masterBiasPath);
-        updateCalibrationSource(m_darkFlatFrameCount, m_darkFlatFrameClear, m_darkFlatFramePaths, m_masterDarkFlatPath);
-        m_saveGeneratedMastersCheck->setChecked(settings.saveGeneratedMasters);
-        updateCalibrationStatus();
-
-        QString reference = document.reference;
-#ifdef Q_OS_WIN
-        // 文档可用不同大小写引用同一张片，控件应保留片列里的路径拼写。
-        const auto light = std::find_if(m_referenceFiles.cbegin(), m_referenceFiles.cend(),
-            [&reference](const QString& path) { return path.compare(reference, Qt::CaseInsensitive) == 0; });
-        if (light != m_referenceFiles.cend()) reference = *light;
-#endif
-        setSelectedReferenceFrame(reference);
-        setOutputPath(document.outputDirectory.isEmpty()
-                          ? defaultOutputPath() : document.outputDirectory);
-        m_debounceTimer->stop();
-    }
-    emitParamsChanged();
 }
 
 void ParamsPanel::loadCustomPresets() {
@@ -2501,7 +2206,8 @@ void ParamsPanel::applyPreset(const Preset& preset) {
     m_starReduceLabel->setEnabled(preset.starReduceEnabled);
 
     // Output format
-    setOutputFormat(preset.outputFormat);
+    if (preset.outputFormat == "tiff16") m_outputFormat->setCurrentIndex(0);
+    else if (preset.outputFormat == "png8") m_outputFormat->setCurrentIndex(1);
 
     updateStackMethodDescription();
     emitParamsChanged();
@@ -2510,43 +2216,77 @@ void ParamsPanel::applyPreset(const Preset& preset) {
 void ParamsPanel::applySceneProfile(ProcessingScene scene,
                                     bool resetParameters) {
     m_scene = scene;
+    const QList<Preset> builtins = PresetManager::builtinPresets();
+    Preset preset;
     int presetIndex = 0;
     int activeTab = 0;
     QString title;
+    bool skyGroundEnabled = false;
 
     switch (scene) {
     case ProcessingScene::SingleFrame:
+        preset.name = QCoreApplication::translate("Nebulens", "单张精修");
+        preset.stackMethod = "median";
+        preset.autoRejectLowQualityFrames = false;
+        preset.photometricNormalizationEnabled = false;
+        preset.noiseReductionEnabled = true;
+        preset.noiseReductionStrength = 25;
+        preset.stretchEnabled = true;
+        preset.starReduceEnabled = false;
         title = QCoreApplication::translate("Nebulens", "单张精修参数");
         activeTab = 1;
         break;
     case ProcessingScene::Nightscape:
+        if (!builtins.isEmpty()) preset = builtins[0];
         presetIndex = 1;
         title = QCoreApplication::translate("Nebulens", "银河星景参数");
         break;
     case ProcessingScene::DeepSky:
+        if (builtins.size() > 1) preset = builtins[1];
         presetIndex = 2;
         title = QCoreApplication::translate("Nebulens", "深空堆栈参数");
         break;
     case ProcessingScene::SkyGround:
+        if (!builtins.isEmpty()) preset = builtins[0];
+        presetIndex = 0;
+        skyGroundEnabled = true;
         title = QCoreApplication::translate("Nebulens", "天地分离参数");
         break;
     case ProcessingScene::StarTrail:
+        preset.name = QCoreApplication::translate("Nebulens", "星轨合成");
+        preset.stackMethod = "average";
+        preset.autoRejectLowQualityFrames = false;
+        preset.photometricNormalizationEnabled = true;
+        preset.noiseReductionEnabled = false;
+        preset.dewarpEnabled = false;
+        preset.stretchEnabled = true;
+        preset.starReduceEnabled = false;
+        presetIndex = 0;
         title = QCoreApplication::translate("Nebulens", "星轨合成参数");
         break;
     case ProcessingScene::Timelapse:
+        preset.name = QCoreApplication::translate("Nebulens", "延时序列");
+        preset.stackMethod = "average";
+        preset.autoRejectLowQualityFrames = false;
+        preset.photometricNormalizationEnabled = true;
+        preset.noiseReductionEnabled = false;
+        preset.dewarpEnabled = false;
+        preset.stretchEnabled = false;
+        preset.starReduceEnabled = false;
+        presetIndex = 0;
         title = QCoreApplication::translate("Nebulens", "延时序列参数");
         break;
     }
 
     if (resetParameters) {
         m_userChangedStackMethod = false;
-        applyPreset(scenePreset(scene));
+        applyPreset(preset);
 
         const QSignalBlocker presetBlocker(m_presetCombo);
         const QSignalBlocker skyGroundBlocker(m_skyGroundCheck);
         m_presetCombo->setCurrentIndex(
             std::clamp(presetIndex, 0, m_presetCombo->count() - 1));
-        m_skyGroundCheck->setChecked(scene == ProcessingScene::SkyGround);
+        m_skyGroundCheck->setChecked(skyGroundEnabled);
     }
     updateSkyGroundControls();
 
@@ -2667,6 +2407,35 @@ void ParamsPanel::showWorkflowStage(WorkflowStage stage) {
             m_scene != ProcessingScene::StarTrail);
     }
 
+    QWidget* page = m_tabs->currentWidget();
+    if (!page || !isVisible()) return;
+    if (m_stageAnimation) {
+        m_stageAnimation->stop();
+        m_stageAnimation->deleteLater();
+        m_stageAnimation = nullptr;
+    }
+    if (m_animatedPage) {
+        m_animatedPage->setGraphicsEffect(nullptr);
+        m_animatedPage = nullptr;
+    }
+    auto* effect = new QGraphicsOpacityEffect(page);
+    page->setGraphicsEffect(effect);
+    auto* animation = new QPropertyAnimation(effect, "opacity", page);
+    m_stageAnimation = animation;
+    m_animatedPage = page;
+    animation->setDuration(StyleTokens::Motion::kBaseMs);
+    animation->setStartValue(0.35);
+    animation->setEndValue(1.0);
+    animation->setEasingCurve(QEasingCurve::OutCubic);
+    connect(animation, &QPropertyAnimation::finished, page,
+            [this, page, animation]() {
+                if (m_stageAnimation != animation) return;
+                page->setGraphicsEffect(nullptr);
+                m_stageAnimation = nullptr;
+                m_animatedPage = nullptr;
+                animation->deleteLater();
+            });
+    animation->start();
 }
 
 void ParamsPanel::setAssetSummary(int total, int available,
@@ -2920,10 +2689,6 @@ bool ParamsPanel::stretchEnabled() const {
     return m_stretchCheck ? m_stretchCheck->isChecked() : false;
 }
 
-void ParamsPanel::setExposureTenths(int value) {
-    m_exposureSlider->setValue(value);
-}
-
 BasicAdjustmentOptions ParamsPanel::basicAdjustmentOptions() const {
     BasicAdjustmentOptions options;
     if (!m_temperatureSlider) return options;
@@ -2958,13 +2723,12 @@ int ParamsPanel::starReduceStrength() const {
 }
 
 QString ParamsPanel::outputFormat() const {
-    const QString format = m_outputFormat->currentData().toString();
-    return format.isEmpty() ? QStringLiteral("tiff16") : format;
-}
-
-void ParamsPanel::setOutputFormat(const QString& format) {
-    const int index = m_outputFormat->findData(format);
-    if (index >= 0) m_outputFormat->setCurrentIndex(index);
+    if (!m_outputFormat) return "tiff16";
+    switch (m_outputFormat->currentIndex()) {
+        case 0: return "tiff16";
+        case 1: return "png8";
+        default: return "tiff16";
+    }
 }
 
 QString ParamsPanel::outputPath() const {
@@ -2983,7 +2747,6 @@ void ParamsPanel::setOutputPath(const QString& path) {
 
 void ParamsPanel::clearProjectSources() {
     m_debounceTimer->stop();
-    m_orderSettingsRestored = false;
     clearCalibrationSources();
     clearModifiedCameraGrayPoint();
     clearUserMask();
@@ -3009,6 +2772,7 @@ void ParamsPanel::updateRefFrameList(const QStringList& fileNames) {
     m_refFrame->addItem(QCoreApplication::translate("Nebulens", "自动选择"), QString());
     for (const QString& path : fileNames) {
         m_refFrame->addItem(QFileInfo(path).fileName(), path);
+        m_refFrame->setItemData(m_refFrame->count() - 1, path, Qt::ToolTipRole);
     }
     const int index = m_refFrame->findData(m_referenceChoice);
     m_refFrame->setCurrentIndex(std::max(index, 0));
@@ -3119,57 +2883,11 @@ QString ParamsPanel::masterDarkFlatPath() const {
 }
 
 bool ParamsPanel::saveGeneratedMasters() const {
-    return m_saveGeneratedMastersCheck->isChecked() &&
-        calibrationSources(*this).hasRaw();
+    return m_saveGeneratedMastersCheck->isChecked();
 }
 
 bool ParamsPanel::deepSkyCalibrationInputsComplete() const {
     return calibrationSources(*this).ready();
-}
-
-QString ParamsPanel::calibrationHint() const {
-    const CalibrationSources sources = calibrationSources(*this);
-    if (sources.ready()) {
-        return QCoreApplication::translate("Nebulens", "校准来源已齐，处理前将检查兼容性");
-    }
-
-    QStringList issues;
-    const auto addMissing = [&issues](CalibrationSource source, const QString& role) {
-        if (source.ready()) return;
-        if (!source.present()) {
-            issues.append(QCoreApplication::translate("Nebulens", "缺少%1").arg(role));
-        } else {
-            issues.append(QCoreApplication::translate("Nebulens", "%1还差 %2 张 RAW")
-                .arg(role).arg(kMinimumCalibrationRawFrames - source.rawCount));
-        }
-    };
-
-    addMissing(sources.dark, QCoreApplication::translate("Nebulens", "暗场"));
-    addMissing(sources.flat, QCoreApplication::translate("Nebulens", "平场"));
-    if (sources.missingFlatOffset() && sources.flat.rawCount > 0) {
-        issues.append(QCoreApplication::translate("Nebulens",
-            "RAW 平场需偏置场或同曝光的暗平场"));
-    } else if (sources.conflictingFlatOffsets() && sources.flat.rawCount > 0) {
-        issues.append(QCoreApplication::translate("Nebulens",
-            "请在偏置场和暗平场中移除一组"));
-    } else {
-        if (sources.unusedBias()) {
-            issues.append(sources.dark.present()
-                ? QCoreApplication::translate("Nebulens",
-                    "Master Flat 搭配 RAW 暗场不需要偏置场，请移除偏置场")
-                : QCoreApplication::translate("Nebulens",
-                    "保留偏置场需搭配已减偏置的 Master Dark"));
-        } else if (sources.bias.present()) {
-            addMissing(sources.bias, QCoreApplication::translate("Nebulens", "偏置场"));
-        }
-        if (sources.unusedDarkFlat()) {
-            issues.append(QCoreApplication::translate("Nebulens",
-                "Master Flat 不需要暗平场，请移除暗平场"));
-        } else if (sources.darkFlat.present()) {
-            addMissing(sources.darkFlat, QCoreApplication::translate("Nebulens", "暗平场"));
-        }
-    }
-    return issues.join(QCoreApplication::translate("Nebulens", "；"));
 }
 
 void ParamsPanel::importCalibrationFrames(QStringList& paths,
@@ -3271,6 +2989,7 @@ void ParamsPanel::importCalibrationMaster(QString& masterPath,
         return;
     }
 
+    if (rawPaths.isEmpty() && masterPath == absolutePath) return;
     rawPaths.clear();
     masterPath = absolutePath;
     updateCalibrationSource(sourceLabel, clearButton, rawPaths, masterPath);
@@ -3306,6 +3025,26 @@ void ParamsPanel::clearCalibrationSources() {
     updateCalibrationSource(m_biasFrameCount, m_biasFrameClear, {}, {});
     updateCalibrationSource(m_darkFlatFrameCount, m_darkFlatFrameClear, {}, {});
     updateCalibrationStatus();
+}
+
+void ParamsPanel::updateCalibrationSource(
+    QLabel* label, QPushButton* clearButton,
+    const QStringList& rawPaths, const QString& masterPath) {
+    if (label) {
+        if (!masterPath.isEmpty()) {
+            label->setText(QFileInfo(masterPath).fileName());
+            label->setToolTip(masterPath);
+        } else if (!rawPaths.isEmpty()) {
+            label->setText(QCoreApplication::translate("Nebulens", "RAW %1 张").arg(rawPaths.size()));
+            label->setToolTip(rawPaths.join(QLatin1Char('\n')));
+        } else {
+            label->setText(QCoreApplication::translate("Nebulens", "未选择"));
+            label->setToolTip(QString());
+        }
+    }
+    if (clearButton) {
+        clearButton->setEnabled(!rawPaths.isEmpty() || !masterPath.isEmpty());
+    }
 }
 
 QString* ParamsPanel::masterPathForRawGroup(const QStringList& paths) {
@@ -3349,7 +3088,7 @@ bool ParamsPanel::calibrationPathUsedElsewhere(
 void ParamsPanel::updateCalibrationStatus() {
     const CalibrationSources sources = calibrationSources(*this);
     const bool ready = sources.ready();
-    m_calibrationStatus->setText(calibrationHint());
+    m_calibrationStatus->setText(calibrationStatusText(sources));
     m_calibrationStatus->setProperty(
         "status", ready ? "ready" : "waiting");
     m_calibrationStatus->setProperty(
@@ -3362,19 +3101,9 @@ void ParamsPanel::updateCalibrationStatus() {
     }
     m_calibrationStatus->update();
 
-    const bool expanded = m_calibrationGroup->isChecked();
-    const bool rawFlat = sources.flat.rawCount > 0 && !sources.flat.master;
-    m_biasFrameRow->setVisible(
-        expanded && (rawFlat || sources.dark.master || sources.bias.present()));
-    m_darkFlatFrameRow->setVisible(expanded && (rawFlat || sources.darkFlat.present()));
-    m_calibrationDetails->setVisible(expanded && m_calibrationDetailsButton->isChecked());
-
     const bool hasRawSources = sources.hasRaw();
-    if (!hasRawSources && m_saveGeneratedMastersCheck->isChecked()) {
-        const QSignalBlocker blocker(m_saveGeneratedMastersCheck);
-        m_saveGeneratedMastersCheck->setChecked(false);
-    }
-    m_saveGeneratedMastersCheck->setVisible(expanded && hasRawSources);
+    m_saveGeneratedMastersCheck->setVisible(m_calibrationGroup->isChecked() && hasRawSources);
+    if (!hasRawSources) m_saveGeneratedMastersCheck->setChecked(false);
     m_saveGeneratedMastersCheck->setEnabled(hasRawSources);
 }
 

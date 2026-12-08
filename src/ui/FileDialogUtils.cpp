@@ -6,10 +6,14 @@
 #include <QCoreApplication>
 #include <QDialog>
 #include <QFileDialog>
+#include <QFileInfo>
+#include <QMimeData>
+#include <QMimeDatabase>
 #include <QSize>
 #include <QStyle>
 #include <QTimer>
 #include <QToolButton>
+#include <QUrl>
 
 #include <array>
 
@@ -41,6 +45,28 @@ void prepareToolbarIcons(QFileDialog& dialog) {
 }
 
 }  // namespace
+
+bool isRawFileName(const QString& path) {
+    static const QStringList extensions = {
+        "nef", "cr2", "arw", "dng", "raw", "orf", "raf", "pef", "cr3"
+    };
+    if (extensions.contains(QFileInfo(path).suffix(), Qt::CaseInsensitive)) return true;
+    // Recognize additional camera extensions without reading a large file or a NAS.
+    return QMimeDatabase().mimeTypeForFile(path, QMimeDatabase::MatchExtension)
+                          .inherits(QStringLiteral("image/x-dcraw"));
+}
+
+QStringList droppedRawFiles(const QMimeData* mime) {
+    QStringList paths;
+    if (!mime || !mime->hasUrls()) return paths;
+    const auto urls = mime->urls();
+    for (const QUrl& url : urls) {
+        if (!url.isLocalFile()) continue;
+        const QString path = url.toLocalFile();
+        if (isRawFileName(path)) paths.append(path);
+    }
+    return paths;
+}
 
 void applyToolbarIcons(QFileDialog& dialog) {
     const QColor ink = StyleTokens::Colors::fromHex(StyleTokens::Colors::kTextPrimary);
@@ -82,18 +108,6 @@ QString getOpenFileName(QWidget* parent, const QString& caption,
     if (dialog.exec() != QDialog::Accepted) return {};
     const QStringList files = dialog.selectedFiles();
     return files.isEmpty() ? QString() : files.first();
-}
-
-QString getSaveFileName(QWidget* parent, const QString& caption,
-                        const QString& suggested, const QString& filter,
-                        const QString& defaultSuffix) {
-    QFileDialog dialog(parent, caption, suggested, filter);
-    dialog.setOption(QFileDialog::DontUseNativeDialog, true);
-    dialog.setAcceptMode(QFileDialog::AcceptSave);
-    dialog.setFileMode(QFileDialog::AnyFile);
-    dialog.setDefaultSuffix(defaultSuffix);
-    prepareToolbarIcons(dialog);
-    return dialog.exec() == QDialog::Accepted ? dialog.selectedFiles().value(0) : QString();
 }
 
 QString getExistingDirectory(QWidget* parent, const QString& caption,

@@ -20,8 +20,7 @@ class QTimer;
 class QLineEdit;
 class QTabWidget;
 class QListWidget;
-class QToolButton;
-struct PrintOrderDocument;
+class QPropertyAnimation;
 
 class ParamsPanel : public QWidget {
     Q_OBJECT
@@ -46,26 +45,19 @@ public:
     void clearModifiedCameraGrayPoint();
     bool stretchEnabled() const;
     BasicAdjustmentOptions basicAdjustmentOptions() const;
-    void setExposureTenths(int value);
     bool starDefringeEnabled() const;
     int starDefringeStrength() const;
     bool starReduceEnabled() const;
     int starReduceStrength() const;
     QString outputFormat() const;
-    void setOutputFormat(const QString& format);  // tiff16 or png8
     QString outputPath() const;
     QString selectedReferenceFrame() const;
 
-    void clearProjectSources();
+    void clearProjectSources();  // Clear project inputs, not output or adjustment preferences.
     void updateRefFrameList(const QStringList& fileNames);
-    void setSelectedReferenceFrame(const QString& filePath);
+    void setSelectedReferenceFrame(const QString& filePath);  // Mirror the project; empty is automatic.
     void recommendStackMethod(int frameCount);
     void saveCurrentSettings();
-    void captureOrderSettings(PrintOrderDocument& document) const;
-    static bool validateOrderSettings(const PrintOrderDocument& document,
-                                      QString& error);
-    // 调用方先激活场景，并更新参与处理的参考候选。
-    void restoreOrderSettings(const PrintOrderDocument& document);
     void setOutputPath(const QString& path);
     void setAssetSummary(int total, int available,
                          const QString& reference, bool ready);
@@ -92,7 +84,6 @@ public:
     QString masterBiasPath() const;
     QString masterDarkFlatPath() const;
     bool deepSkyCalibrationInputsComplete() const;
-    QString calibrationHint() const;
     bool saveGeneratedMasters() const;
     QString upstreamSignature() const;
     QString finishingSignature() const;
@@ -109,7 +100,7 @@ public:
 
 signals:
     void paramsChanged();  // 参数发生任何变化时触发
-    void referenceChoiceChanged(const QString& filePath);  // User activation; empty is automatic.
+    void referenceChoiceChanged(const QString& filePath);  // User choice; empty is automatic.
     void maskPreviewRequested(); // 用户点击"检测地景"时发射
     void modifiedCameraGrayPointRequested();
     void recentResultRequested(const QString& path);
@@ -132,7 +123,7 @@ private:
     void applyPreset(const Preset& preset);
     void loadCustomPresets();
     QGroupBox* createCollapsibleGroup(const QString& title, bool expanded = true);
-    QSlider* createSlider(int min, int max, int value);
+    QSlider* createSlider(int min, int max, int value, const QString& suffix = QString());
 
     void updateSkyGroundControls();
     void updateModifiedCameraColorControls();
@@ -151,6 +142,9 @@ private:
                                 QPushButton* clearButton);
     void clearCalibrationSources();
     void clearUserMask();
+    void updateCalibrationSource(QLabel* label, QPushButton* clearButton,
+                                 const QStringList& rawPaths,
+                                 const QString& masterPath);
     void updateCalibrationStatus();
     QString* masterPathForRawGroup(const QStringList& paths);
     QString calibrationPathIdentity(const QString& path) const;
@@ -167,6 +161,8 @@ private:
     QTabWidget* m_tabs = nullptr;
     WorkflowStage m_activeWorkflowStage = WorkflowStage::Adjustment;
     ProcessingScene m_scene = ProcessingScene::Nightscape;
+    QPropertyAnimation* m_stageAnimation = nullptr;
+    QWidget* m_animatedPage = nullptr;
 
     // Read-only stage summaries make the six-stage rail meaningful without
     // duplicating the project model inside the inspector.
@@ -215,10 +211,6 @@ private:
     QLabel* m_biasFrameCount = nullptr;
     QLabel* m_darkFlatFrameCount = nullptr;
     QLabel* m_calibrationStatus = nullptr;
-    QWidget* m_biasFrameRow = nullptr;
-    QWidget* m_darkFlatFrameRow = nullptr;
-    QToolButton* m_calibrationDetailsButton = nullptr;
-    QLabel* m_calibrationDetails = nullptr;
     QPushButton* m_darkFrameClear = nullptr;
     QPushButton* m_flatFrameClear = nullptr;
     QPushButton* m_biasFrameClear = nullptr;
@@ -278,7 +270,7 @@ private:
     QLabel* m_sharpeningLabel = nullptr;
 
     // 星点修饰组：去色边可以独立使用，不要求同时缩星。
-    QGroupBox* m_starReduceGroup = nullptr;
+    QWidget* m_starReduceGroup = nullptr;
     QCheckBox* m_starDefringeCheck = nullptr;
     QSlider* m_starDefringeSlider = nullptr;
     QLabel* m_starDefringeLabel = nullptr;
@@ -287,10 +279,10 @@ private:
     QLabel* m_starReduceLabel = nullptr;
 
     // 输出组
-    QGroupBox* m_outputGroup = nullptr;
-    QGroupBox* m_processingReportGroup = nullptr;
+    QWidget* m_outputGroup = nullptr;
+    QWidget* m_processingReportGroup = nullptr;
     QLabel* m_processingReportLabel = nullptr;
-    QGroupBox* m_recentResultsGroup = nullptr;
+    QWidget* m_recentResultsGroup = nullptr;
     QListWidget* m_recentResultsList = nullptr;
     QPushButton* m_loadRecentResultBtn = nullptr;
     QPushButton* m_revealRecentResultBtn = nullptr;
@@ -323,5 +315,4 @@ private:
     
     // 用户是否手动修改过堆栈算法（避免智能推荐覆盖用户选择）
     bool m_userChangedStackMethod = false;
-    bool m_orderSettingsRestored = false;
 };

@@ -1,4 +1,5 @@
 #include "ProjectPanel.h"
+#include "FileDialogUtils.h"
 #include "StyleTokens.h"
 #include "UiAssets.h"
 #include "../core/ThumbnailGenerator.h"
@@ -25,7 +26,6 @@
 #include <QPainterPath>
 #include <QProcess>
 #include <QResizeEvent>
-#include <QSet>
 #include <QSignalBlocker>
 #include <QStyle>
 #include <QTimer>
@@ -38,15 +38,6 @@
 #include <utility>
 
 namespace {
-
-QString orderPathKey(const QString& path) {
-    // 与冲印单文档的路径匹配规则一致；片列保留原始路径拼写。
-#ifdef Q_OS_WIN
-    return path.toCaseFolded();
-#else
-    return path;
-#endif
-}
 
 void setStringProperty(QObject* object, const char* propertyName,
                        const char* value) {
@@ -65,6 +56,7 @@ public:
     explicit RoundedThumbnailLabel(QWidget* parent = nullptr)
         : QLabel(parent) {
         setAttribute(Qt::WA_TransparentForMouseEvents);
+        setFixedSize(96, 76);
     }
 
     void setThumbnail(const QPixmap& thumbnail) {
@@ -83,8 +75,7 @@ protected:
                             StyleTokens::Radius::kSmall);
         painter.setClipPath(clip);
         painter.fillRect(rect(), StyleTokens::Colors::fromHex(
-            m_thumbnail.isNull() ? StyleTokens::Colors::kBackgroundRaised
-                                 : StyleTokens::Colors::kBackgroundCanvas));
+                                     StyleTokens::Colors::kBackgroundRaised));
 
         if (!m_thumbnail.isNull()) {
             const QPixmap scaled = m_thumbnail.scaled(
@@ -97,8 +88,7 @@ protected:
 
         painter.setClipping(false);
         painter.setPen(QPen(StyleTokens::Colors::fromHex(
-                                m_thumbnail.isNull() ? StyleTokens::Colors::kLineSubtle
-                                                     : StyleTokens::Colors::kPhotoLine),
+                                StyleTokens::Colors::kLineSubtle),
                             1.0));
         painter.setBrush(Qt::NoBrush);
         painter.drawRoundedRect(target, StyleTokens::Radius::kSmall,
@@ -190,6 +180,7 @@ FileCard::FileCard(const FileItem& item, QWidget* parent)
     m_nameLabel->setMinimumWidth(0);
     m_nameLabel->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
     m_nameLabel->setTextFormat(Qt::PlainText);
+    m_nameLabel->setToolTip(item.fileName);
     setStringProperty(m_nameLabel, StyleTokens::Properties::kTextRole,
                       StyleTokens::Properties::kMono);
     m_nameLabel->setText(m_fileName);
@@ -205,12 +196,11 @@ FileCard::FileCard(const FileItem& item, QWidget* parent)
     m_statusLabel = new QLabel(this);
     m_statusLabel->setAttribute(Qt::WA_TransparentForMouseEvents);
     m_statusLabel->setObjectName(QStringLiteral("filmstripStatus"));
-    m_statusLabel->setTextFormat(Qt::PlainText);
-    m_statusLabel->setAlignment(Qt::AlignCenter);
+    m_statusLabel->setAlignment(Qt::AlignRight | Qt::AlignVCenter);
     setStringProperty(m_statusLabel, StyleTokens::Properties::kTextRole,
                       StyleTokens::Properties::kCaption);
-    m_opacityEffect = new QGraphicsOpacityEffect(m_thumbnailLabel);
-    m_thumbnailLabel->setGraphicsEffect(m_opacityEffect);
+    m_opacityEffect = new QGraphicsOpacityEffect(this);
+    setGraphicsEffect(m_opacityEffect);
     updateStyle();
 }
 
@@ -218,6 +208,7 @@ void FileCard::updateFromItem(const FileItem& item) {
     m_isReference = item.isReferenceFrame;
     m_isExcluded = item.isExcluded;
     m_fileName = item.fileName;
+    m_nameLabel->setToolTip(m_fileName);
     updateElidedName();
 
     if (!item.thumbnail.isNull() && item.hasThumbnail) {
@@ -258,10 +249,8 @@ void FileCard::updateStyle() {
         m_statusLabel->setText(QCoreApplication::translate(
             "Nebulens", "排除"));
     } else {
-        m_statusLabel->clear();
+        m_statusLabel->setText("");
     }
-    m_statusLabel->setVisible(!m_statusLabel->text().isEmpty());
-    updateStatusGeometry();
 
     m_referenceDot->setVisible(false);
     m_opacityEffect->setOpacity(m_isExcluded ? 0.4 : 1.0);
@@ -271,14 +260,12 @@ void FileCard::updateStyle() {
     if (m_isReference) accessible += QCoreApplication::translate("Nebulens", "，参考帧");
     if (m_isExcluded) accessible += QCoreApplication::translate("Nebulens", "，已排除");
     setAccessibleName(accessible);
-    setToolTip(accessible);
 
     update();
 }
 
 void FileCard::updateElidedName() {
-    // The badge stylesheet reserves four pixels of padding on either side.
-    const int availableWidth = m_nameLabel->width() - 8;
+    const int availableWidth = m_nameLabel->contentsRect().width();
     if (availableWidth <= 0) {
         m_nameLabel->setText(m_fileName);
         return;
@@ -286,13 +273,6 @@ void FileCard::updateElidedName() {
     m_nameLabel->setText(
         m_nameLabel->fontMetrics().elidedText(m_fileName, Qt::ElideMiddle, availableWidth)
     );
-}
-
-void FileCard::updateStatusGeometry() {
-    const QSize preferred = m_statusLabel->sizeHint();
-    const int badgeWidth = std::min(width() - 12, preferred.width());
-    m_statusLabel->setGeometry(width() - 6 - badgeWidth, 6,
-                               badgeWidth, preferred.height());
 }
 
 void FileCard::mousePressEvent(QMouseEvent* event) {
@@ -337,30 +317,48 @@ void FileCard::focusOutEvent(QFocusEvent* event) {
 void FileCard::paintEvent(QPaintEvent* event) {
     QWidget::paintEvent(event);
 
-    using namespace StyleTokens::Colors;
     QPainter painter(this);
-    painter.setRenderHint(QPainter::Antialiasing);
-    if (m_selected || hasFocus() || m_hovered) {
-        const QColor border = fromHex(hasFocus() ? kFocus
-                                     : m_selected ? kAccent : kLineStrong);
+    if (m_selected) {
+        QColor selection = StyleTokens::Colors::fromHex(
+            StyleTokens::Colors::kAccent);
+        selection.setAlpha(22);
+        painter.fillRect(rect(), selection);
+        for (int inset = 0; inset < 3; ++inset) {
+            QColor edge = StyleTokens::Colors::fromHex(
+                StyleTokens::Colors::kAccentStrong);
+            edge.setAlpha(170 - inset * 52);
+            painter.setPen(QPen(edge, 1.0));
+            painter.setBrush(Qt::NoBrush);
+            painter.drawRoundedRect(
+                QRectF(rect()).adjusted(inset + 0.5, inset + 0.5,
+                                        -inset - 0.5, -inset - 0.5),
+                StyleTokens::Radius::kSmall,
+                StyleTokens::Radius::kSmall);
+        }
+    } else if (m_hovered) {
+        painter.fillRect(rect(), StyleTokens::Colors::fromHex(
+                                     StyleTokens::Colors::kBackgroundOverlay));
+    }
+    if (hasFocus()) {
         painter.setBrush(Qt::NoBrush);
-        painter.setPen(QPen(border, m_selected || hasFocus() ? 2.0 : 1.0));
-        painter.drawRoundedRect(QRectF(rect()).adjusted(1, 1, -1, -1),
-                                StyleTokens::Radius::kSmall,
-                                StyleTokens::Radius::kSmall);
+        painter.setPen(QPen(StyleTokens::Colors::fromHex(
+                                StyleTokens::Colors::kAccent),
+                            1.0));
+        painter.drawRect(rect().adjusted(1, 1, -1, -1));
     }
 }
 
 void FileCard::resizeEvent(QResizeEvent* event) {
     QWidget::resizeEvent(event);
-    if (m_thumbnailLabel) m_thumbnailLabel->setGeometry(rect().adjusted(3, 3, -3, -3));
+    if (m_thumbnailLabel) m_thumbnailLabel->setGeometry(rect());
     if (m_nameLabel) {
-        const int nameHeight = std::max(16, m_nameLabel->sizeHint().height());
-        m_nameLabel->setGeometry(6, height() - nameHeight - 5,
-                                 std::max(1, width() - 12), nameHeight);
-        updateElidedName();
+        m_nameLabel->setGeometry(5, height() - 21,
+                                 std::max(1, width() - 10), 16);
     }
-    if (m_statusLabel) updateStatusGeometry();
+    if (m_statusLabel) {
+        m_statusLabel->setGeometry(width() - 48, 4, 43, 16);
+    }
+    updateElidedName();
 }
 
 // ==================== ProjectPanel ====================
@@ -502,16 +500,13 @@ void ProjectPanel::setupUI() {
 QWidget* ProjectPanel::setupHeader() {
     auto* header = new QWidget(this);
     header->setObjectName(QStringLiteral("filmstripHeader"));
-    header->setAttribute(Qt::WA_StyledBackground);
-    header->setMinimumWidth(112);
-    header->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Preferred);
+    header->setFixedWidth(112);
     setStringProperty(header, StyleTokens::Properties::kUiRole,
                       StyleTokens::Properties::kPanel);
 
     auto* headerLayout = new QVBoxLayout(header);
-    headerLayout->setContentsMargins(0, StyleTokens::Spacing::kBase,
-                                     StyleTokens::Spacing::kBase, StyleTokens::Spacing::kBase);
-    headerLayout->setSpacing(StyleTokens::Spacing::kMicro);
+    headerLayout->setContentsMargins(13, 12, 10, 10);
+    headerLayout->setSpacing(6);
 
     auto* titleRow = new QHBoxLayout();
     titleRow->setContentsMargins(0, 0, 0, 0);
@@ -520,8 +515,6 @@ QWidget* ProjectPanel::setupHeader() {
     auto* titleLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "亮场素材"), header);
     titleLabel->setObjectName(QStringLiteral("filmstripKicker"));
-    setStringProperty(titleLabel, StyleTokens::Properties::kTextRole,
-                      StyleTokens::Properties::kSection);
     titleRow->addWidget(titleLabel);
 
     titleRow->addStretch();
@@ -529,7 +522,7 @@ QWidget* ProjectPanel::setupHeader() {
     m_headerImportBtn = new QPushButton(header);
     setStringProperty(m_headerImportBtn, StyleTokens::Properties::kVariant,
                       StyleTokens::Properties::kIcon);
-    m_headerImportBtn->setIcon(UiAssets::controlIcon(
+    m_headerImportBtn->setIcon(UiAssets::icon(
         UiAssets::Glyph::Add,
         StyleTokens::Colors::fromHex(StyleTokens::Colors::kTextSecondary)));
     m_headerImportBtn->setIconSize(
@@ -548,7 +541,12 @@ QWidget* ProjectPanel::setupHeader() {
     setStringProperty(m_countLabel, StyleTokens::Properties::kTextRole,
                       StyleTokens::Properties::kTitle);
     headerLayout->addWidget(m_countLabel);
-    header->setToolTip(QCoreApplication::translate("Nebulens", "点击查看 · 空格排除"));
+    auto* hint = new QLabel(QCoreApplication::translate("Nebulens", "点击查看 · 空格排除"), header);
+    hint->setToolTip(hint->text());
+    hint->setText(QCoreApplication::translate("Nebulens", "空格排除"));
+    setStringProperty(hint, StyleTokens::Properties::kTextRole,
+                      StyleTokens::Properties::kCaption);
+    headerLayout->addWidget(hint);
     headerLayout->addStretch(1);
     return header;
 }
@@ -665,7 +663,7 @@ void ProjectPanel::setupFileList() {
                       StyleTokens::Properties::kPanel);
     m_listLayout = new QHBoxLayout(m_listContainer);
     m_listLayout->setSizeConstraint(QLayout::SetMinimumSize);
-    m_listLayout->setContentsMargins(10, 7, 10, 7);
+    m_listLayout->setContentsMargins(10, 9, 10, 9);
     m_listLayout->setSpacing(7);
     m_listLayout->addStretch();
 
@@ -696,10 +694,9 @@ void ProjectPanel::showEmptyState() {
 void ProjectPanel::addFiles(const QStringList& filePaths) {
     if (!m_editingEnabled) return;
 
-    bool added = false;
     QStringList thumbnailQueue;
     for (const QString& filePath : filePaths) {
-        if (findIndexByPath(filePath) >= 0) continue;
+        if (filePath.isEmpty() || findIndexByPath(filePath) >= 0) continue;
 
         FileItem item;
         item.filePath = filePath;
@@ -711,85 +708,31 @@ void ProjectPanel::addFiles(const QStringList& filePaths) {
         m_fileItems.append(item);
         addFileCard(item);
         thumbnailQueue.append(filePath);
-        added = true;
     }
+    if (thumbnailQueue.isEmpty()) return;
 
-    if (added) {
-        showFileList();
-        // Import should immediately produce a useful preview instead of
-        // leaving the centre canvas in its empty state.
-        QString centralPreviewPath;
-        if (m_currentIndex < 0 && !m_cards.isEmpty()) {
-            setCurrentIndex(0);
-            centralPreviewPath = m_fileItems[0].filePath;
-        }
-        // The selected first frame is decoded by PreviewPanel and feeds its
-        // thumbnail back into this list. Skip a duplicate task for that file;
-        // the remaining cards can populate concurrently in the background.
+    const bool readdedRemovedFile = m_lastRemovedItem &&
+        thumbnailQueue.contains(m_lastRemovedItem->filePath);
+    if (readdedRemovedFile) {
+        m_undoTimer->stop();
+        m_lastRemovedItem.reset();
+        m_lastRemovedIndex = -1;
+    }
+    showFileList();
+    if (m_currentIndex < 0) {
+        // Queue the other frames before requesting the first preview: a
+        // cached preview can return synchronously.
+        thumbnailQueue.removeAll(m_fileItems.first().filePath);
+        m_pendingThumbnailPaths.append(thumbnailQueue);
+        setCurrentIndex(0);
+    } else {
         for (const QString& filePath : thumbnailQueue) {
-            if (filePath == centralPreviewPath) continue;
-            if (centralPreviewPath.isEmpty()) {
-                m_thumbnailGen->generateAsync(filePath, 96);
-            } else {
-                m_pendingThumbnailPaths.append(filePath);
-            }
+            m_thumbnailGen->generateAsync(filePath, 96);
         }
         updateBottomBar();
-        emit filesChanged();
     }
-}
-
-void ProjectPanel::restoreOrderFiles(const QStringList& lights,
-                                     const QStringList& excluded,
-                                     const QString& selected,
-                                     const QString& reference) {
-    if (!m_editingEnabled) return;
-    // 普通导入和排除会触发场景推荐及参考帧同步；复开时由调用方统一刷新。
-    const QSignalBlocker blocker(this);
-    clearFiles();
-    if (lights.isEmpty()) return;
-
-    QSet<QString> excludedPaths;
-    excludedPaths.reserve(excluded.size());
-    for (const QString& path : excluded) excludedPaths.insert(orderPathKey(path));
-    const QString referenceKey = orderPathKey(reference);
-    const QString selectedKey = orderPathKey(selected);
-    QSet<QString> seen;
-    seen.reserve(lights.size());
-    QStringList thumbnailQueue;
-    int selectedIndex = -1;
-    for (const QString& path : lights) {
-        const QString key = orderPathKey(path);
-        if (key.isEmpty() || seen.contains(key)) continue;
-        seen.insert(key);
-        FileItem item;
-        item.filePath = path;
-        item.fileName = QFileInfo(path).fileName();
-        item.isExcluded = excludedPaths.contains(key);
-        item.isReferenceFrame = !item.isExcluded && key == referenceKey;
-        if (key == selectedKey) {
-            selectedIndex = m_fileItems.size();
-        } else {
-            thumbnailQueue.append(path);
-        }
-        m_fileItems.append(item);
-        addFileCard(item);
-    }
-    if (m_fileItems.isEmpty()) return;
-
-    showFileList();
-    m_currentIndex = selectedIndex;
-    updateAllCardStyles();
-    if (m_currentIndex >= 0) {
-        m_scrollArea->ensureWidgetVisible(m_cards[m_currentIndex]);
-        // 中央预览解码选片；成功或失败后，沿用现有路径派发其余缩略图。
-        m_pendingThumbnailPaths = std::move(thumbnailQueue);
-    } else {
-        for (const QString& path : thumbnailQueue) {
-            m_thumbnailGen->generateAsync(path, 96);
-        }
-    }
-    updateBottomBar();
+    if (readdedRemovedFile) emit undoAvailabilityChanged(false, QString());
+    emit filesChanged();
 }
 
 void ProjectPanel::applyPreviewData(const QString& filePath,
@@ -809,6 +752,7 @@ void ProjectPanel::applyPreviewData(const QString& filePath,
     m_fileItems[index].metadataFailed = false;
     updateCard(index);
     updateBottomBar();
+    m_pendingThumbnailPaths.removeAll(filePath);
     for (const QString& pending : std::exchange(
              m_pendingThumbnailPaths, QStringList())) {
         m_thumbnailGen->generateAsync(pending, 96);
@@ -817,6 +761,7 @@ void ProjectPanel::applyPreviewData(const QString& filePath,
 
 void ProjectPanel::requestThumbnail(const QString& filePath) {
     if (findIndexByPath(filePath) >= 0) {
+        m_pendingThumbnailPaths.removeAll(filePath);
         m_thumbnailGen->generateAsync(filePath, 96);
     }
     for (const QString& pending : std::exchange(
@@ -860,7 +805,10 @@ void ProjectPanel::addFileCard(const FileItem& item, int index) {
 void ProjectPanel::clearFiles() {
     if (!m_editingEnabled) return;
 
+    const bool hadFiles = !m_fileItems.isEmpty();
+    const bool hadSelection = m_currentIndex >= 0;
     const bool hadReference = !referenceFramePath().isEmpty();
+    const bool hadUndo = m_lastRemovedItem.has_value();
     for (auto* card : std::exchange(m_cards, {})) {
         m_listLayout->removeWidget(card);
         card->hide();
@@ -876,8 +824,9 @@ void ProjectPanel::clearFiles() {
     m_contextMenuIndex = -1;
     showEmptyState();
     updateBottomBar();
-    emit undoAvailabilityChanged(false, QString());
-    emit filesChanged();
+    if (hadUndo) emit undoAvailabilityChanged(false, QString());
+    if (hadSelection) emit fileSelected(QString());
+    if (hadFiles) emit filesChanged();
     if (hadReference) emit referenceFrameChanged();
 }
 
@@ -896,20 +845,25 @@ void ProjectPanel::removeAt(int idx) {
     // asynchronous preview result that may arrive for the removed file.
     m_lastRemovedItem = m_fileItems[idx];
     m_lastRemovedIndex = idx;
-    const bool removedReference = m_fileItems[idx].isReferenceFrame;
+    const bool removedReference = m_lastRemovedItem->isReferenceFrame;
+    const QString removedName = m_lastRemovedItem->fileName;
+    m_pendingThumbnailPaths.removeAll(m_lastRemovedItem->filePath);
     if (m_undoTimer) m_undoTimer->start();
-    emit undoAvailabilityChanged(true, m_fileItems[idx].fileName);
 
     const int previousCurrent = m_currentIndex;
     const bool removedCurrent = previousCurrent == idx;
     auto* card = m_cards.takeAt(idx);
+    m_listLayout->removeWidget(card);
+    card->hide();
     card->deleteLater();
     m_fileItems.removeAt(idx);
+    m_contextMenuIndex = -1;
 
     if (m_cards.isEmpty()) {
         m_currentIndex = -1;
         showEmptyState();
-        emit fileSelected(QString());
+        updateBottomBar();
+        if (removedCurrent) emit fileSelected(QString());
     } else if (removedCurrent) {
         m_currentIndex = -1;
         setCurrentIndex(std::min(idx, static_cast<int>(m_cards.size()) - 1));
@@ -917,8 +871,9 @@ void ProjectPanel::removeAt(int idx) {
         m_currentIndex = previousCurrent > idx
             ? previousCurrent - 1 : previousCurrent;
         updateAllCardStyles();
+        updateBottomBar();
     }
-    updateBottomBar();
+    emit undoAvailabilityChanged(true, removedName);
     emit filesChanged();
     if (removedReference) emit referenceFrameChanged();
 }
@@ -936,13 +891,15 @@ bool ProjectPanel::undoLastRemoval() {
             updateCard(i);
         }
     }
+    // Insertion shifts the old selection even when it occupied this index.
+    if (m_currentIndex >= index) ++m_currentIndex;
     m_fileItems.insert(index, item);
     addFileCard(item, index);
     m_lastRemovedItem.reset();
     m_lastRemovedIndex = -1;
+    m_contextMenuIndex = -1;
     showFileList();
     setCurrentIndex(index);
-    updateBottomBar();
     emit undoAvailabilityChanged(false, QString());
     emit filesChanged();
     if (item.isReferenceFrame) emit referenceFrameChanged();
@@ -986,7 +943,7 @@ void ProjectPanel::setReferenceFrame(const QString& filePath) {
     }
     if (!changed) return;
     updateBottomBar();
-    // The reference selector needs the restored source in its candidate list first.
+    // Refresh the reference candidates before publishing the new reference.
     if (inclusionChanged) emit filesChanged();
     emit referenceFrameChanged();
 }
@@ -1024,7 +981,7 @@ QString ProjectPanel::processingSourceSignature() const {
         hash.addData(QByteArray::number(encoded.size()));
         hash.addData(QByteArrayView(":", 1));
         hash.addData(encoded);
-        // Detect same-path replacements without opening or hashing RAW data.
+        // Detect same-path replacements without reading the RAW payload.
         const QDateTime modified = info.lastModified();
         hash.addData(QByteArrayView(":", 1));
         hash.addData(QByteArray::number(info.size()));
@@ -1038,23 +995,6 @@ QString ProjectPanel::processingSourceSignature() const {
 
 QStringList ProjectPanel::filePaths() const {
     return includedFilePaths();
-}
-
-QStringList ProjectPanel::allFilePaths() const {
-    QStringList paths;
-    paths.reserve(m_fileItems.size());
-    for (const auto& item : m_fileItems) {
-        paths.append(item.filePath);
-    }
-    return paths;
-}
-
-QStringList ProjectPanel::excludedFilePaths() const {
-    QStringList paths;
-    for (const auto& item : m_fileItems) {
-        if (item.isExcluded) paths.append(item.filePath);
-    }
-    return paths;
 }
 
 QString ProjectPanel::currentFilePath() const {
@@ -1082,8 +1022,8 @@ void ProjectPanel::setCurrentIndex(int index) {
     // 确保可见
     m_scrollArea->ensureWidgetVisible(m_cards[m_currentIndex]);
 
-    emit fileSelected(m_fileItems[m_currentIndex].filePath);
     updateBottomBar();
+    emit fileSelected(m_fileItems[m_currentIndex].filePath);
 }
 
 void ProjectPanel::updateCard(int index) {
@@ -1215,7 +1155,6 @@ void ProjectPanel::onSetReferenceFrame() {
     if (!m_editingEnabled) return;
     if (m_contextMenuIndex < 0 || m_contextMenuIndex >= m_fileItems.size()) return;
     setReferenceFrame(m_fileItems[m_contextMenuIndex].filePath);
-    emit filesChanged();
 }
 
 void ProjectPanel::onViewMetadata() {
@@ -1252,7 +1191,7 @@ void ProjectPanel::onImportClicked() {
 }
 
 void ProjectPanel::dragEnterEvent(QDragEnterEvent* event) {
-    if (m_editingEnabled && event->mimeData()->hasUrls()) {
+    if (m_editingEnabled && !FileDialogUtils::droppedRawFiles(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
     } else {
         event->ignore();
@@ -1265,18 +1204,9 @@ void ProjectPanel::dropEvent(QDropEvent* event) {
         return;
     }
 
-    const QMimeData* mimeData = event->mimeData();
-    if (!mimeData->hasUrls()) return;
-
-    QStringList filePaths;
-    for (const QUrl& url : mimeData->urls()) {
-        if (url.isLocalFile()) {
-            filePaths.append(url.toLocalFile());
-        }
-    }
-
-    if (!filePaths.isEmpty()) {
-        addFiles(filePaths);
-        emit filesDropped(filePaths);
-    }
+    const QStringList filePaths = FileDialogUtils::droppedRawFiles(event->mimeData());
+    if (filePaths.isEmpty()) { event->ignore(); return; }
+    addFiles(filePaths);
+    emit filesDropped(filePaths);
+    event->acceptProposedAction();
 }

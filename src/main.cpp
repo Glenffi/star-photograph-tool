@@ -1,38 +1,20 @@
 #include "app/MainWindow.h"
 #include "i18n/AppLocalization.h"
-#include "ui/ProductProofSamples.h"
+#include "ui/FileDialogUtils.h"
 #include "ui/StyleTokens.h"
 #include "ui/UiAssets.h"
 
 #include <QApplication>
+#include <QBuffer>
+#include <QDebug>
 #include <QFileInfo>
-#include <QFileOpenEvent>
+#include <QImage>
 #include <QNetworkProxyFactory>
-#include <QSet>
 #include <QTimer>
+#include <QTranslator>
 #include <cstring>
 #include <iostream>
-
-namespace {
-// Finder may deliver its document before the main window exists.
-class DesktopApplication final : public QApplication {
-public:
-    using QApplication::QApplication;
-    MainWindow* window = nullptr;
-    QString pendingOrder;
-    bool event(QEvent* event) override {
-        if (event->type() == QEvent::FileOpen) {
-            const QString path = static_cast<QFileOpenEvent*>(event)->file();
-            if (path.endsWith(QStringLiteral(".nebprint"), Qt::CaseInsensitive)) {
-                if (window) window->requestOpenPrintOrder(path);
-                else pendingOrder = path;
-                return true;
-            }
-        }
-        return QApplication::event(event);
-    }
-};
-}
+#include <optional>
 
 int main(int argc, char* argv[]) {
     // This path deliberately avoids QApplication. The packaging job uses it
@@ -60,30 +42,27 @@ int main(int argc, char* argv[]) {
         // On Windows this also loads the deployed QPA plugin and its DLLs.
         QApplication app(argc, argv);
 #endif
-        const auto decode = [](const char* path, const char* format) {
-            if (!QImage(QString::fromLatin1(path), format).isNull()) return true;
-            std::cerr << "Cannot decode packaged " << format << ": " << path << '\n';
-            return false;
-        };
-        if (!decode(":/print-order/vellum.png", "PNG")) return 1;
-        int photos = 0;
-        for (const auto scene : {ProcessingScene::Nightscape, ProcessingScene::StarTrail,
-                                 ProcessingScene::Timelapse}) {
-            const int n = ProductProofSamples::count(scene);
-            if (n < (scene == ProcessingScene::Timelapse ? 3 : 1)) {
-                std::cerr << "Incomplete packaged product samples\n";
-                return 1;
-            }
-            for (int i = 0; i < n; ++i) {
-                if (ProductProofSamples::frame(scene, i).isNull()) {
-                    std::cerr << "Cannot decode a packaged product sample\n";
-                    return 1;
-                }
-                ++photos;
-            }
+        const QImage brand(QStringLiteral(":/branding/Nebulens.png"), "PNG");
+        if (brand.isNull()) {
+            std::cerr << "Cannot decode packaged branding PNG\n";
+            return 1;
+        }
+        // RAW files can contain JPEG previews. Exercise the deployed codec
+        // without shipping a separate photograph for the packaging check.
+        QBuffer jpeg;
+        if (!jpeg.open(QIODevice::WriteOnly) ||
+            !brand.scaled(32, 32).save(&jpeg, "JPEG") ||
+            QImage::fromData(jpeg.data(), "JPEG").isNull()) {
+            std::cerr << "Cannot use packaged JPEG codec\n";
+            return 1;
+        }
+        QTranslator english;
+        if (!english.load(QStringLiteral(":/i18n/nebulens_en.qm"))) {
+            std::cerr << "Cannot load packaged translations\n";
+            return 1;
         }
         std::cout << "StarProcessor " << STARPROCESSOR_VERSION
-                  << " print-order paper and " << photos << " photographic proofs decoded\n";
+                  << " platform ready (branding, JPEG, translations)\n";
         return 0;
     }
 
@@ -91,7 +70,7 @@ int main(int argc, char* argv[]) {
         Qt::HighDpiScaleFactorRoundingPolicy::PassThrough
     );
 
-    DesktopApplication app(argc, argv);
+    QApplication app(argc, argv);
     // Keep the technical application identity for settings/update migration;
     // all user-facing surfaces use the new product name.
     app.setApplicationName("StarProcessor");
@@ -109,8 +88,8 @@ int main(int argc, char* argv[]) {
     app.setStyleSheet(StyleTokens::appStyleSheet());
 
     MainWindow window;
-    window.show();
-    app.window = &window;
+    std::optional<WorkflowStage> startupStage;
+    QString historyPath;
 
     for (const QString& argument : app.arguments()) {
         if (argument == "--scene=single") {
@@ -125,23 +104,20 @@ int main(int argc, char* argv[]) {
             window.selectStartupScene(ProcessingScene::StarTrail);
         } else if (argument == "--scene=timelapse") {
             window.selectStartupScene(ProcessingScene::Timelapse);
-        } else if (argument == "--inspector=output") {
-            window.selectStartupInspectorOutput();
+        } else if (argument == "--inspector=output" || argument == "--workflow=output") {
+            startupStage = WorkflowStage::Output;
         } else if (argument == "--workflow=assets") {
-            window.selectStartupWorkflowStage(WorkflowStage::Assets);
+            startupStage = WorkflowStage::Assets;
         } else if (argument == "--workflow=calibration") {
-            window.selectStartupWorkflowStage(WorkflowStage::Calibration);
+            startupStage = WorkflowStage::Calibration;
         } else if (argument == "--workflow=align") {
-            window.selectStartupWorkflowStage(WorkflowStage::Alignment);
+            startupStage = WorkflowStage::Alignment;
         } else if (argument == "--workflow=stack") {
-            window.selectStartupWorkflowStage(WorkflowStage::Stacking);
+            startupStage = WorkflowStage::Stacking;
         } else if (argument == "--workflow=adjust") {
-            window.selectStartupWorkflowStage(WorkflowStage::Adjustment);
-        } else if (argument == "--workflow=output") {
-            window.selectStartupWorkflowStage(WorkflowStage::Output);
+            startupStage = WorkflowStage::Adjustment;
         } else if (argument.startsWith("--history=")) {
-            window.loadStartupHistory(
-                argument.mid(QStringLiteral("--history=").size()));
+            historyPath = argument.mid(QStringLiteral("--history=").size());
         } else if (argument.startsWith("--window-size=")) {
             const QStringList dimensions = argument.mid(
                 QStringLiteral("--window-size=").size()).split('x');
@@ -157,24 +133,18 @@ int main(int argc, char* argv[]) {
         }
     }
 
-    const QSet<QString> rawExtensions = {
-        "nef", "cr2", "arw", "dng", "raw", "orf", "raf", "pef", "cr3"
-    };
     QStringList startupFiles;
-    QString orderPath = app.pendingOrder;
     for (const QString& argument : app.arguments().mid(1)) {
         if (argument.startsWith("--")) continue;
         const QFileInfo info(argument);
-        if (argument.endsWith(QStringLiteral(".nebprint"), Qt::CaseInsensitive)) {
-            orderPath = info.absoluteFilePath();
-            continue;
-        }
-        if (info.isFile() && rawExtensions.contains(info.suffix().toLower())) {
+        if (info.isFile() && FileDialogUtils::isRawFileName(info.fileName())) {
             startupFiles.append(info.absoluteFilePath());
         }
     }
-    if (orderPath.isEmpty()) window.importFiles(startupFiles);
-    else window.requestOpenPrintOrder(orderPath);
+    window.importFiles(startupFiles);
+    if (!historyPath.isEmpty()) window.loadStartupHistory(historyPath);
+    if (startupStage) window.selectStartupWorkflowStage(*startupStage);
+    window.show();
 
     // Offscreen screenshot mode keeps visual regression checks reproducible
     // without requiring macOS screen-recording permission.
@@ -193,7 +163,5 @@ int main(int argc, char* argv[]) {
         break;
     }
 
-    const int result = app.exec();
-    app.window = nullptr;
-    return result;
+    return app.exec();
 }

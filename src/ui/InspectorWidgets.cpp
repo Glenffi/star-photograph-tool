@@ -166,7 +166,7 @@ InspectorSection::InspectorSection(const QString& title, QWidget* parent)
     m_titleLabel->setObjectName(QStringLiteral("inspectorSectionTitle"));
     m_titleLabel->setProperty(
         StyleTokens::Properties::kTextRole,
-        QString::fromLatin1(StyleTokens::Properties::kSection));
+        QString::fromLatin1(StyleTokens::Properties::kTitle));
     m_titleLabel->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Preferred);
 
     m_resetButton = new QPushButton(QCoreApplication::translate("Nebulens", "重置"), header);
@@ -412,7 +412,7 @@ CompactToggle::CompactToggle(const QString& text, QWidget* parent)
     m_thumbOnColor = StyleTokens::Colors::fromHex(
         StyleTokens::Colors::kActionText);
     m_focusColor = StyleTokens::Colors::fromHex(
-        StyleTokens::Colors::kFocus);
+        StyleTokens::Colors::kAccentStrong);
     m_textColor = StyleTokens::Colors::fromHex(
         StyleTokens::Colors::kTextPrimary);
 

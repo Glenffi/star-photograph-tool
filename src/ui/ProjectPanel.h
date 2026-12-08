@@ -64,7 +64,6 @@ protected:
 private:
     void updateStyle();
     void updateElidedName();
-    void updateStatusGeometry();
     bool m_selected = false;
     bool m_hovered = false;
     bool m_isReference = false;
@@ -85,9 +84,6 @@ public:
     ~ProjectPanel();
 
     void addFiles(const QStringList& filePaths);
-    // 静默恢复片列；调用方恢复其余项目状态后再按 currentFilePath() 加载预览。
-    void restoreOrderFiles(const QStringList& lights, const QStringList& excluded,
-                           const QString& selected, const QString& reference);
     void clearFiles();
     void removeSelected();
     void toggleSelectedExclusion();
@@ -103,8 +99,6 @@ public:
 
     QStringList filePaths() const;
     QStringList includedFilePaths() const;  // 未排除的文件
-    QStringList allFilePaths() const;       // 片列顺序，包含排除项
-    QStringList excludedFilePaths() const;
     int totalFileCount() const { return m_fileItems.size(); }
     QString currentFilePath() const;
     QString referenceFramePath() const;
@@ -115,7 +109,7 @@ public:
     void requestThumbnail(const QString& filePath);
 
 signals:
-    void fileSelected(const QString& filePath);
+    void fileSelected(const QString& filePath);  // Empty when the selection is cleared.
     void requestMetadata(const QString& filePath);
     void filesChanged();
     void filesDropped(const QStringList& filePaths);

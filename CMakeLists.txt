@@ -10,7 +10,6 @@ project(StarProcessor VERSION 0.15.0 LANGUAGES CXX)
 
 include(CTest)
 option(BUILD_SAMPLE_TOOLS "Build local RAW sample regression tools" ON)
-option(NEBULENS_BUILD_DESKTOP_QA "Build the opt-in macOS native window evidence tool (macOS 15+ SDK)" OFF)
 
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
@@ -116,7 +115,6 @@ set(CORE_SOURCES
     src/core/FrameQualityEvaluator.cpp
     src/core/FinishingPipeline.cpp
     src/core/PresetManager.cpp
-    src/core/PrintOrderDocument.cpp
     src/core/RawCalibrationEngine.cpp
     src/core/StarReducer.cpp
     src/core/StarTrailEngine.cpp
@@ -128,13 +126,6 @@ set(CORE_SOURCES
 
 set(APP_SOURCES
     src/app/MainWindow.cpp
-    src/app/MainWindowOrder.cpp
-    src/app/MainWindowDocument.cpp
-    src/ui/PrintOrderPanel.cpp
-    src/ui/ProductProofSamples.cpp
-    src/ui/PaperWindowChrome.cpp
-    src/ui/FrameReceiptDialog.cpp
-    src/ui/RidgeComparisonDialog.cpp
     src/i18n/AppLocalization.cpp
     src/core/ThumbnailGenerator.cpp
     src/ui/ProjectPanel.cpp
@@ -173,7 +164,6 @@ set(CORE_HEADERS
     src/core/FrameQualityEvaluator.h
     src/core/FinishingPipeline.h
     src/core/PresetManager.h
-    src/core/PrintOrderDocument.h
     src/core/RawCalibrationEngine.h
     src/core/StarReducer.h
     src/core/StarTrailEngine.h
@@ -185,7 +175,6 @@ set(CORE_HEADERS
 
 set(APP_HEADERS
     src/app/MainWindow.h
-    src/ui/PrintOrderPanel.h
     src/i18n/AppLocalization.h
     src/core/ThumbnailGenerator.h
     src/ui/ProjectPanel.h
@@ -245,8 +234,6 @@ target_link_libraries(StarProcessorCore PUBLIC
 )
 
 add_library(StarProcessorWorkers STATIC
-    src/workers/FrameReceipt.cpp
-    src/workers/FrameReceipt.h
     src/workers/ProcessingWorker.cpp
     src/workers/ProcessingWorker.h
     src/workers/ExportWorker.cpp
@@ -261,15 +248,6 @@ add_library(StarProcessorWorkers STATIC
 target_include_directories(StarProcessorWorkers PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(StarProcessorWorkers PUBLIC StarProcessorCore Qt6::Core Qt6::Gui)
 
-if(APPLE)
-    enable_language(OBJCXX)
-    set(CMAKE_OBJCXX_STANDARD 17)
-    set(CMAKE_OBJCXX_STANDARD_REQUIRED ON)
-    list(APPEND APP_SOURCES src/ui/PaperWindowChrome_mac.mm)
-    set_source_files_properties(src/ui/PaperWindowChrome_mac.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-elseif(WIN32)
-    list(APPEND APP_SOURCES src/ui/PaperWindowChrome_win.cpp)
-endif()
 add_library(NebulensDesktop OBJECT ${APP_SOURCES} ${APP_HEADERS})
 target_include_directories(NebulensDesktop PUBLIC ${CMAKE_SOURCE_DIR}/src)
 target_link_libraries(NebulensDesktop PUBLIC
@@ -277,11 +255,6 @@ target_link_libraries(NebulensDesktop PUBLIC
     Qt6::Widgets
     Qt6::Network
 )
-if(APPLE)
-    target_link_libraries(NebulensDesktop PUBLIC "-framework AppKit")
-elseif(WIN32)
-    target_link_libraries(NebulensDesktop PUBLIC dwmapi comctl32 user32)
-endif()
 target_compile_definitions(NebulensDesktop PUBLIC
     STARPROCESSOR_VERSION="${PROJECT_VERSION}"
     PRIVATE
@@ -290,56 +263,19 @@ target_compile_definitions(NebulensDesktop PUBLIC
 # Visual Studio 多配置下，AUTORCC 的 .obj 路径不能由对象库的消费者推断。
 # 让最终程序直接拥有资源，应用和离屏测试都能注册同一套图像与翻译。
 set(DESKTOP_RESOURCES
-    resources/print-order.qrc
     resources/branding.qrc
     resources/translations.qrc)
 add_executable(${PROJECT_NAME} src/main.cpp ${APP_BUNDLE_FILES} ${DESKTOP_RESOURCES})
 target_link_libraries(${PROJECT_NAME} PRIVATE NebulensDesktop)
 
-if(APPLE AND NEBULENS_BUILD_DESKTOP_QA)
-    add_executable(NebulensPaperChromeTests tests/PaperChromeMacTests.mm
-        src/ui/PaperWindowChrome.cpp src/ui/PaperWindowChrome_mac.mm)
-    target_include_directories(NebulensPaperChromeTests PRIVATE ${CMAKE_SOURCE_DIR}/src)
-    target_link_libraries(NebulensPaperChromeTests PRIVATE Qt6::Widgets
-        "-framework AppKit" "-framework ApplicationServices")
-    add_executable(NebulensDesktopWalkthrough tools/desktop_qa/Walkthrough.mm ${DESKTOP_RESOURCES})
-    set_source_files_properties(tools/desktop_qa/Walkthrough.mm PROPERTIES COMPILE_FLAGS "-fobjc-arc")
-    target_link_libraries(NebulensDesktopWalkthrough PRIVATE NebulensDesktop
-        "-framework ScreenCaptureKit" "-framework CoreGraphics" "-framework CoreMedia"
-        "-framework CoreVideo" "-framework AVFoundation")
-endif()
-
 if(BUILD_TESTING)
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
-    add_executable(NebulensProofSamplesTests tests/ProductProofSamplesTests.cpp ${DESKTOP_RESOURCES})
-    target_link_libraries(NebulensProofSamplesTests PRIVATE NebulensDesktop)
-    add_test(NAME product_proof_samples COMMAND NebulensProofSamplesTests)
-    # 对照生成器是本机样片工具；桌面应用和核心测试不需要 Python 图像依赖。
-    if(BUILD_SAMPLE_TOOLS AND Python3_VERSION VERSION_GREATER_EQUAL 3.10)
-        execute_process(COMMAND ${Python3_EXECUTABLE} -c "import numpy; from PIL import ImageFont; ImageFont.load_default(size=20)"
-            RESULT_VARIABLE has_example_deps OUTPUT_QUIET ERROR_QUIET)
-        if(has_example_deps EQUAL 0)
-            add_test(NAME ridge_example COMMAND ${Python3_EXECUTABLE} -B
-                     ${CMAKE_SOURCE_DIR}/tests/LakeExampleTests.py
-                     --runner $<TARGET_FILE:StarProcessorPipelineRunner>)
-        endif()
-    endif()
-    add_executable(NebulensOrderDocumentTests tests/PrintOrderDocumentTests.cpp)
-    target_link_libraries(NebulensOrderDocumentTests PRIVATE StarProcessorCore)
-    add_test(NAME print_order_document COMMAND NebulensOrderDocumentTests)
-    add_test(NAME print_order_reopen
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/WindowFlowTests.py
-                $<TARGET_FILE:NebulensWindowTests> --reopen)
-    add_executable(NebulensWindowTests tests/MainWindowFlowTests.cpp tests/PrintOrderReopenTests.cpp ${DESKTOP_RESOURCES})
+    add_executable(NebulensWindowTests tests/MainWindowFlowTests.cpp ${DESKTOP_RESOURCES})
     target_link_libraries(NebulensWindowTests PRIVATE NebulensDesktop)
-    add_test(NAME print_order_flow
-        COMMAND ${Python3_EXECUTABLE} ${CMAKE_SOURCE_DIR}/tests/WindowFlowTests.py
+    add_test(NAME scene_workspace_flow
+        COMMAND ${Python3_EXECUTABLE} -B ${CMAKE_SOURCE_DIR}/tests/WindowFlowTests.py
                 $<TARGET_FILE:NebulensWindowTests>)
-    set_tests_properties(print_order_flow PROPERTIES TIMEOUT 150)
-    add_executable(NebulensPrintOrderPanelTests tests/PrintOrderPanelTests.cpp ${DESKTOP_RESOURCES})
-    target_link_libraries(NebulensPrintOrderPanelTests PRIVATE NebulensDesktop)
-    add_test(NAME print_order_panel COMMAND NebulensPrintOrderPanelTests)
-    set_tests_properties(print_order_panel PROPERTIES ENVIRONMENT "QT_QPA_PLATFORM=offscreen")
+    set_tests_properties(scene_workspace_flow PROPERTIES TIMEOUT 150)
 
     add_executable(NebulensLocalizationTests
         tests/LocalizationCatalogTests.cpp
@@ -386,9 +322,6 @@ if(BUILD_TESTING)
     add_executable(StarProcessorWorkerTests tests/WorkerTests.cpp)
     target_link_libraries(StarProcessorWorkerTests PRIVATE StarProcessorWorkers)
     add_test(NAME worker_lifecycle COMMAND StarProcessorWorkerTests)
-    add_executable(NebulensFrameReceiptTests tests/FrameReceiptTests.cpp)
-    target_link_libraries(NebulensFrameReceiptTests PRIVATE StarProcessorWorkers)
-    add_test(NAME frame_receipt COMMAND NebulensFrameReceiptTests)
 
     add_executable(StarProcessorOutputDeliveryTests tests/OutputDeliveryTests.cpp)
     target_link_libraries(StarProcessorOutputDeliveryTests PRIVATE StarProcessorWorkers)
@@ -447,6 +380,7 @@ if(BUILD_TESTING)
 
     add_executable(StarProcessorProjectPanelTests
         tests/ProjectPanelTests.cpp
+        src/ui/FileDialogUtils.cpp
         src/core/ThumbnailGenerator.cpp
         src/core/ThumbnailGenerator.h
         src/ui/ProjectPanel.cpp

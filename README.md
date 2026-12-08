@@ -2,7 +2,7 @@
 
 跨平台 RAW 图像处理软件，专注于星空摄影领域。
 
-> **当前开发版本**：v0.15.0。选成品、看自己的原片、调整参数和保存都在同一张纸面冲印单上。窗口页首保留系统窗控；需要校准、蒙版或精修时打开当前单的参数附页。
+> **当前开发版本**：v0.15.0（未发布）。打开 Nebulens 即进入星空影像工作台，顶部下拉菜单直接切换六种拍摄场景，已导入的素材在场景间共享。
 
 > 为保证 v0.11.0 用户可以继续升级并保留参数，内部 CMake 目标、设置空间、更新地址、安装包协议和 `.spmaster` 魔数暂时沿用 `StarProcessor` 技术标识；这些名称不会出现在新版主界面。
 
@@ -18,7 +18,7 @@
 - 帧间光度匹配：稳健估计共享曝光增益与 RGB 背景偏移，并回到序列中位光度
 - 自动镜头横向色差校正：从参考帧未饱和星点估计红、蓝相对绿色通道的径向尺度；只有星点数量、画面分布和残差同时通过门限才启用，并与几何对齐合并为一次重采样
 - 天空对齐、地景固定的天地分离堆栈；每帧天空有效区随对齐变换，避免移动地景在山脊上方形成重影；地景支持平均降噪、参考单帧和中值三种策略
-- 延时 RAW 序列滑动窗口降噪：逐帧星空对齐、MAD 异常值抑制、动态内容保护、跨帧亮度/色偏平滑和固定地景双路处理，按拍摄时间（缺失时按自然文件名）编号输出图片
+- 延时 RAW 序列滑动窗口降噪：逐帧星空对齐、MAD 异常值抑制、动态内容保护、跨帧亮度/色偏平滑和固定地景双路处理，按拍摄时间编号输出；任一帧缺少时间时，整组按自然文件名排序
 - 固定机位星轨合成：原坐标 RGB16 Lighten、按时间半衰期渐隐的正向/反向 Comet、帧间背景匹配，以及天空星轨与原位平均地景融合
 - 连续地平线自动蒙版或用户蒙版；自动结果漏掉山体/建筑时，可用“修补地景”粗略涂抹，算法沿预览中的颜色与亮度边缘重新贴合精确边界；多尺度降噪、缩星和细节恢复均受天空/地景区域约束
 - 线性 RGB 多尺度降噪，亮度与色度分离处理并保护强结构
@@ -28,15 +28,15 @@
 - 亮度通道阈值锐化：保护深阴影与亮星核心，重建 RGB 时保持色相；默认关闭，建议在线性降噪之后以 10–35 的保守强度使用
 - 可独立启用的星点去紫边：比较星核与星翼色度，只校正向外突增的彩色边，不改变星点尺寸；缩星继续使用局部 RGB 背景重建的 Starless/Stars 分离、亚像素圆形 Minimum 和弱残留清理
 - 线性 sRGB 16-bit TIFF（嵌入 ICC）和 sRGB 8-bit PNG 导出
-- 正式处理直接写出完整分辨率成品；单图再次导出在独立任务中执行。同名单图另取文件名，延时每次写入独立子目录
+- 正式处理直接写出完整分辨率成品；单图再次导出可在后台取消。同名单图另取文件名，延时每次写入独立子目录，均不覆盖已有结果
 - 内嵌 RAW 缩略图优先、half-size 快速回退的浏览预览
 - 磁盘缓存分块堆栈、基于实时可用内存的处理前资源门禁，以及受控分辨率结果预览
 - 基于全部对齐变换的共同有效区域自动裁切，避免少帧覆盖边界进入成片
-- 成片、星轨和延时三类订单各有真实摄影示例；延时可逐帧翻看。参数附页支持六类场景的素材、校准、堆栈与调整，回执显示实际交付和用片情况
+- 面向六类拍摄任务的暗房工作台：顶部切换场景，左侧按“素材 / 校准 / 对齐 / 合成 / 调整 / 输出”导航，中央预览照片，底部管理 Light 胶片带，右侧显示当前阶段参数
 - 简体中文 / English 完整本地化：设置中选择语言，重启后统一更新菜单、参数、处理状态、错误提示和 Qt 文件对话框；旧用户默认保持简体中文
 - 有界内存的“处理前 / 处理后 / 同坐标滑动分屏”比较；素材、正式结果与快速预览分别保存缩放、滚动、对比和蒙版状态，返回检查位置时不会重置
-- 主窗口内显示任务进度与取消；参数附页支持 5 秒素材删除撤销，并可复制处理报告
-- 参数附页的「输出」页最多列出 5 个历史 Nebulens TIFF；后台生成 2400 px 只读预览，不把历史文件当作当前可导出结果
+- 主窗口内显示真实进度和取消操作；支持 5 秒素材删除撤销、失效结果只读查看和复制处理报告
+- 「输出」页最多列出 5 个历史 Nebulens TIFF；后台生成最长边 2400 px 的只读预览，不把历史文件当作当前可导出结果
 - HTTPS 客户端更新检查：遵循 Windows/macOS 系统代理配置，按平台读取版本清单，流式下载到系统“下载”目录，并在打开安装包前校验文件大小和 SHA-256
 
 ## 规划中
@@ -73,8 +73,7 @@ Nebulens/
 ├── src/
 │   ├── main.cpp                 # 应用入口与启动参数
 │   ├── app/
-│   │   ├── MainWindow.h/cpp      # 主窗口、共享项目状态与后台任务
-│   │   └── MainWindowOrder.cpp   # 同一张单的正面、参数附页与交付回执
+│   │   └── MainWindow.h/cpp      # 工作台、项目状态与后台任务
 │   ├── core/
 │   │   ├── ImageBufferUtils.h/cpp     # RGB 校验、亮度提取、通道转换与天地融合
 │   │   ├── MinimumFilter.h/cpp        # 去雾暗通道的线性时间方形最小值滤波
@@ -99,14 +98,11 @@ Nebulens/
 │   │   ├── UpdateManifest.h/cpp       # 更新清单校验与语义版本比较
 │   │   └── PresetManager.h/cpp        # 内置预设与用户预设持久化
 │   ├── ui/
-│   │   ├── PrintOrderPanel.h/cpp      # 默认冲印单、印样与纸面光影
-│   │   ├── PaperWindowChrome.*       # 保留原生窗控的统一页首
-│   │   ├── ProductProofSamples.*     # 三类摄影示例与按序抽帧
 │   │   ├── ProjectPanel.h/cpp         # 底部 Light 素材胶片带
 │   │   ├── PreviewPanel.h/cpp         # 中央画布：图像、滑动分屏与蒙版
 │   │   ├── ParamsPanel.h/cpp          # 右侧六阶段检查器
-│   │   ├── Toolbar.h/cpp              # 参数附页的返回、场景与处理命令
-│   │   ├── WorkflowRail.h/cpp         # 水平章节索引
+│   │   ├── Toolbar.h/cpp              # 品牌、场景与处理命令
+│   │   ├── WorkflowRail.h/cpp         # 左侧工作阶段导航
 │   │   ├── StyleTokens.h/cpp          # 颜色、字阶、间距与全局 QSS
 │   │   ├── InspectorWidgets.h/cpp     # 检查器分区、数值滑杆与开关
 │   │   ├── ViewStateStore.h/cpp       # 内容级视图状态 LRU
@@ -125,7 +121,6 @@ Nebulens/
 ├── translations/
 │   └── nebulens_en.ts            # 可审阅的英文翻译源
 ├── tests/
-│   ├── MainWindowFlowTests.cpp  # 冲印单、暗房与真实输出联动
 │   ├── OutputDeliveryTests.cpp # 输出冲突、写入与取消
 │   ├── LocalizationCatalogTests.cpp # 翻译完整性、占位符与 QM 加载
 │   ├── LocalizationDialogTests.cpp  # 中英文 Qt 文件对话框回归
@@ -146,22 +141,14 @@ Nebulens/
 
 ## 界面工作流
 
-需要下次接着修？在冲印单页首的「冲印单」标题菜单选择「保存冲印单」，生成 `.nebprint`；下次在同一处打开。它只保存素材关联、选片、参数和手修蒙版，不复制 RAW，也不会把旧结果当作本次成片。带山脊对照的示例单还能并排查看单张、普通堆栈、天地分离的同位置裁片。详情见[冲印单与山脊示例](docs/print-order-files.md)。
+1. **选场景**：在顶部「模式 / 处理场景」下拉菜单选择单张精修、银河星景、深空天体、天地分离、星轨合成或延时序列。切换会采用该场景的参数基线并调整可见阶段，不会清空已导入的素材。
+2. **导入和检查**：通过胶片带的 `+` 导入 RAW，在中央预览区检查素材。深空场景的胶片带只管理 Light，Dark、Flat、Bias 和 Dark Flat 在「校准」阶段管理。左侧阶段栏切换右侧检查器。
+3. **处理和输出**：在「输出」确认文件格式与目录，再点「开始处理」。处理中仍可预览、查看实时进度和取消，素材与参数编辑暂时锁定。正式处理会自动写出成品；延时写出编号图片序列，不生成视频。
+4. **检查结果**：在中央画布查看处理前后或拖动分割线比较同一坐标，切回素材后可用「结果」或 `R` 返回。「输出」页可查本次文件路径、处理报告和只读历史 TIFF。
 
-![Nebulens 0.15.0 的 macOS 真实窗口，原生窗控与冲印单共用同一页首，右侧是署名的黄石银河示例](docs/images/v015-print-order.webp)
+支持快速预览的单图结果在收尾参数停止变化 400 ms 后使用有界缓存更新画面，不写盘。当前素材、场景或处理参数与正式结果不再一致时，旧成片仍可查看但不能再次导出；需要按新参数保存时，重新开始处理。
 
-1. **成品**：选「一张成片」看湖畔银河，选「一张星轨」看多次曝光形成的连续光轨，选「一组延时照片」可点缩略图翻看同一段拍摄的五个时刻。它们是[署名摄影示例](THIRD_PARTY_NOTICES.md#bundled-sample-proofs)，不是你的处理结果。
-2. **素材**：用「导入文件」或「导入文件夹」加入 RAW，查看「选用素材」的张数。「一张成片」选「星景」时，1 张自动走单张精修，2 张起走银河星景堆栈；「天地分离」至少需要 2 张固定机位 RAW，「深空天体」至少需要 2 张 Light，并从「补齐校准」添加校准来源。星轨至少需要 3 张同尺寸的固定机位 RAW，延时至少需要 3 张 RAW，只交付编号图片，不生成视频。
-3. **保存**：点「交付设置」，确认「TIFF · 16 位」或「PNG · 8 位」和「保存到」，可用「选择目录…」更改。点「保存成品」即开始处理并写盘，不必再点一次导出。处理中可点「取消」；任务取消或失败不会显示本次成功回执，已完整写出的延时帧仍保留。
-4. **冲印回执**：交付张数是写出的文件数，采用帧数是实际参与处理的原片数。例如 9 张 RAW 中 7 张通过对齐，仍然只交付 1 张堆栈成片。点「用片明细」可看每张原片的去向，并与参考帧对照；反馈问题可从明细中导出匿名 JSON。「打开目录」指向本次成片或序列子目录。「重新开单」不删除已写出的文件。
-
-点右侧印样的「查看大图」可在中性背景查看当前预览，再点「返回冲印单」。顶部「纸面光影」提供常驻的「柔光」（默认，14 秒一循环）、「流光」（9 秒一循环）和「静止」。检测到系统减弱动态效果时自动使用「静止」；光影不改变照片或导出文件。
-
-有原片时，在「交付设置」展开「曝光微调」即可改 EV，无需离开单据；它与附页曝光是同一个值。点「冲印参数」，在同一页首下查看素材、校准、对齐、合成、调整、输出等适用章节。照片画布保持中性，可检查蒙版和同坐标分屏。点「返回冲印单」或按 `Alt+Left` 回到进入时的步骤；不会重新导入或复制项目。
-
-支持快速预览的单图结果在改动收尾参数后会用有界缓存更新画面，不写盘；要按新参数保存，仍需正式处理。参数附页的「输出」页可查处理报告和历史 TIFF；只有与当前素材和参数相符的正式单图结果可以再次导出。
-
-素材门槛、光影行为、取消后的文件去向及离屏检查见 [UI 工作流](docs/ui-workflow.md)。
+各场景的素材门槛、结果保护与视觉检查见 [UI 工作流](docs/ui-workflow.md)。
 
 ## 客户端更新
 
@@ -210,29 +197,22 @@ ctest --test-dir build --output-on-failure
 
 ### Windows
 
-```powershell
-# 确保 Python 3 在 PATH 上，且 VCPKG_ROOT 指向 vcpkg 目录
-vcpkg install qtbase:x64-windows libraw:x64-windows tiff:x64-windows
-
-cmake -S . -B build -G "Visual Studio 17 2022" -A x64 `
-  "-DCMAKE_TOOLCHAIN_FILE=$env:VCPKG_ROOT/scripts/buildsystems/vcpkg.cmake" `
-  -DBUILD_TESTING=ON -DBUILD_SAMPLE_TOOLS=ON
-cmake --build build --config Release --parallel
-ctest --test-dir build -C Release --output-on-failure
-.\build\Release\StarProcessor.exe
-```
+在 VS 2022 x64 开发者 PowerShell 中按 [Windows 本机构建](docs/release-packaging.md#windows)
+配置依赖、构建和运行测试，然后启动 `build/windows/Release/StarProcessor.exe`。
 
 从 v0.8.1 起，RAW 输入、用户蒙版和 TIFF/PNG 输出均保留 Qt Unicode
 路径，并在 Windows 分别调用 LibRaw 与 libtiff 的宽字符接口。中文用户名、
 中文父目录和中文文件名不需要改名；不支持或损坏的 RAW 会明确显示“RAW
 读取失败”，不再一直停留在元数据加载状态。
 
-### 冲印单定向测试
+### 工作台定向测试
 
-按上面的命令配置并构建后，可单独运行冲印单交互、无覆盖交付和延时 CLI 回归。测试使用生成的素材，不需要下载真实 RAW 样片：
+配置并构建后，可单独回归工作台、双语、无覆盖输出和延时 CLI。测试不需要另行下载真实 RAW 样片；
+如使用不同构建目录，把 `build` 换成对应路径。
 
 ```bash
-ctest --test-dir build -C Release --output-on-failure -R '^(print_order_flow|print_order_panel|print_order_reopen|frame_receipt|output_delivery|timelapse_cli)$'
+ctest --test-dir build -C Release --output-on-failure \
+  -R '^(scene_workspace_flow|ui_foundation|project_panel|params_panel|preview_panel|localization_(catalog|dialogs)|output_delivery|timelapse_cli)$'
 ```
 
 > **注意**：当前处理链路为：RAW AHD 与裁剪高光混合 → 自动镜头横向色差校正 → 对齐 → 帧间光度匹配 → RGB 联动堆栈 → 改机色彩还原 → 线性降噪 → 去雾/自动拉伸 → 基础调色 → 地景细节 → 亮度锐化 → 星点去紫边 → Starless/Stars 缩星 → 导出。未启用的阶段会直接跳过。
@@ -247,7 +227,7 @@ macOS 可在安装上述 Homebrew 依赖后生成自包含 DMG：
 
 输出位于 `dist/StarProcessor-v<version>-macOS-<arch>.dmg`，同时生成
 SHA-256 校验文件。脚本会运行 Release 构建、打包配置中的 CTest、`macdeployqt`、包内
-依赖审计、ad-hoc 签名和运行时自检；有图形会话时再做启动截图检查。本地包未做 Developer ID
+依赖审计、ad-hoc 签名和运行时自检；默认还做 GUI 启动截图，无图形会话时需显式跳过。本地包未做 Developer ID
 签名和公证。若随包依赖的最低系统要求高于源码的 macOS 14 目标，脚本默认中止；本机兼容性
 构建的例外见[客户端打包](docs/release-packaging.md)。
 
@@ -265,7 +245,7 @@ Bundle ID 被系统注册多次。它是本机开发安装流程，不代替 Dev
 
 日常编译、测试和打包使用本机，不占 GitHub Actions 额度。Windows x64 使用 Windows
 上的 MSVC 原生构建。推送代码、创建 PR 或推送 `v*` 标签都不会触发本项目的打包工作流；
-只有明确要求在线构建时才手动启用并运行。macOS 公开包会拒绝实际最低系统版本高于 14.0 的依赖。
+只有明确授权在线构建时才手动运行。macOS 公开包会拒绝实际最低系统版本高于 14.0 的依赖。
 
 客户端打包流程见 [`docs/release-packaging.md`](docs/release-packaging.md)，更新服务器发布流程见 [`docs/update-distribution.md`](docs/update-distribution.md)。
 双语文本规范、翻译更新命令和视觉检查方法见 [`docs/localization.md`](docs/localization.md)。
@@ -280,6 +260,8 @@ Bundle ID 被系统注册多次。它是本机开发安装流程，不代替 Dev
 完成沙盒文件授权、security-scoped bookmark 和商店版更新策略前不要上传。
 
 ## 真实 RAW 样片回归
+
+私人 RAW、校准主帧和本地处理报告不提交。衍生的 TIFF、JPEG 或截图也请写到仓库外或 `build/` 下；不能按扩展名一律忽略图片，因为程序图标和正式商店截图本身就需要入库。
 
 样片默认放在代码目录旁的 `star-photograph-tool-samples`。工具优先识别约定的五类目录，也会自动发现其他包含 RAW 的一级目录。完整模式会逐张执行正式 AHD 解码、星点检测和同目录序列对齐，并在 `build/sample-regression-output` 写入 `report.json` 与检查预览。对齐使用独立于拟合星点的评估星点集，报告 Affine 与 Homography 两个候选模型的 RMS、P95、外圈 P95、匹配覆盖率和 3×3 网格指标。局部网格同时保留原始 P95 与去除一个最坏样本后的稳健 P95：前者用于诊断，后者用于避免三颗星网格被一个误匹配直接否决；局部 RMS 和全局门限仍会拒绝成组残差。
 
@@ -408,11 +390,11 @@ Bundle ID 被系统注册多次。它是本机开发安装流程，不代替 Dev
 
 ## 贡献指南
 
-界面改动先写用户能观察到的结果，再实现和验收。仓库维护者的本地验证与交付约定见 [AGENTS.md](AGENTS.md)。
+界面改动先写用户能观察到的结果，再实现和验收。仓库维护者的本地验证与交付约定见 [AGENTS.md](AGENTS.md)。外部贡献者可使用以下 Fork 流程：
 
 1. Fork 本仓库
 2. 创建功能分支：`git checkout -b feat/your-feature`
-3. 提交修改：`git commit -am 'feat(scope): description'`
+3. 只暂存本次相关文件，用中文说明实际变化，例如：`git commit -m '修复：保留延时序列的拍摄顺序'`
 4. 推送分支：`git push origin feat/your-feature`
 5. 创建 Pull Request
 

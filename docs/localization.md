@@ -41,6 +41,7 @@ extract_dir="$(mktemp -d)"
 版本号等可变内容通过占位符插入，不要把版本宏拼进翻译键。
 搬动主窗口代码不会改变 `Nebulens` 上下文，不需要刷新既有消息的文件和行号。
 保留兼容条目，例如旧 `Toolbar` 上下文的“选择”和历史路径 `/星炼/Output`。
+删除界面功能时，按源码提取结果移除确认不再使用的翻译，并同步重新生成 QM；不要把仍需兼容的条目一起删掉。
 
 翻译须保留 `%1`、`%2`、`%n` 等占位符及必要的 HTML 标签。修改完成后重新生成
 应用实际加载的 QM，并运行本地化测试：
@@ -53,22 +54,20 @@ ctest --test-dir build --output-on-failure -R '^localization_(catalog|dialogs)$'
 ```
 
 `localization_catalog` 会拒绝未完成、空白、残留中文（历史路径除外）或占位符
-不一致的译文，并逐条检查 QM 与 TS 一致。回归样例覆盖冲印三步、回执和目录、纸面
-光影及磁盘空间和裁切错误。`localization_dialogs` 会切换语言并检查 Qt 文件对话框
-的标题和标准按钮。
+不一致的译文，并逐条检查 QM 与 TS 一致。`localization_dialogs` 会切换语言并检查
+Qt 文件对话框的标题和标准按钮。
 
 ## 视觉检查
 
 开发截图可临时覆盖语言而不修改用户设置：
 
 ```bash
-./build/StarProcessor.app/Contents/MacOS/StarProcessor \
-  --language=en_US --workflow=adjust --window-size=920x540 \
+QT_QPA_PLATFORM=offscreen ./build/StarProcessor.app/Contents/MacOS/StarProcessor \
+  --language=en_US --scene=nightscape --workflow=adjust --window-size=920x540 \
   --screenshot=/tmp/nebulens-en.png
 ```
 
-这条命令只截 Qt 内容区，不能用来证明系统窗控或连续交互正确。整窗与真实操作验收见 [desktop_qa](../tools/desktop_qa/README.md)。
-对应中文参数为 `--language=zh_CN`。两种语言都应检查 920×540 最小窗口与
-实际显示器能容纳的较大窗口。去掉 `--workflow=adjust` 从冲印单开始，依次检查三步菜单、
-冲印回执和实际保存位置、纸面光影选项与减弱动态效果提示，以及失败时的重试文案。
-进入冲印参数附页后，核对横向章节、参数标签、数值列和返回原步骤的入口。
+对应中文参数为 `--language=zh_CN`。两种语言都检查 920×540 最小窗口和较大窗口，
+重点核对顶部场景菜单、左侧阶段、右侧检查器的标签与数值，以及输出目录、错误和取消提示。
+再从「设置 → 界面语言」切换并重启，检查导入文件与目录时的 Qt 对话框。离屏截图只验证
+Qt 内容区；整窗与连续操作按 [工作台视觉检查](ui-workflow.md#视觉检查) 在实机核对。

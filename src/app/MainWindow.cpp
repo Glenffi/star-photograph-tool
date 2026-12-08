@@ -1,4 +1,5 @@
 #include "app/MainWindow.h"
+
 #include <QSettings>
 #include <QApplication>
 #include <QWidget>
@@ -6,7 +7,6 @@
 #include <QHBoxLayout>
 #include <QGridLayout>
 #include <QSplitter>
-#include <QStackedWidget>
 #include <QPushButton>
 #include <QMessageBox>
 #include <QStatusBar>
@@ -29,29 +29,20 @@
 #include <QLabel>
 #include <QDragEnterEvent>
 #include <QDropEvent>
-#include <QMimeData>
 #include <QProgressBar>
 #include <QDateTime>
 #include <QDesktopServices>
 #include <QDebug>
-#include <QSet>
 #include <QTimer>
 #include <QSignalBlocker>
 #include <algorithm>
-#include <cstring>
-#include <iostream>
-#include <memory>
 #include "ui/ProjectPanel.h"
 #include "ui/PreviewPanel.h"
-#include "ui/PrintOrderPanel.h"
-#include "ui/PaperWindowChrome.h"
 #include "ui/ParamsPanel.h"
 #include "ui/Toolbar.h"
 #include "ui/UiAssets.h"
-#include "ui/ProcessingScene.h"
 #include "ui/StyleTokens.h"
 #include "ui/TaskStatusBar.h"
-#include "ui/WorkflowRail.h"
 #include "ui/FileDialogUtils.h"
 #include "i18n/AppLocalization.h"
 #include "update/UpdateManager.h"
@@ -73,36 +64,17 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
     setupCentralWidget();
     m_updateManager = new UpdateManager(this);
     setupMenuBar();
-    if (!menuBar()->isNativeMenuBar()) {
-        // 非原生菜单收进同一页首。快捷键仍属于主窗口，而不依赖可见的菜单栏。
-        m_printOrder->setApplicationMenus(menuBar()->actions());
-        for (auto* action : menuBar()->findChildren<QAction*>())
-            if (!action->shortcuts().isEmpty()) addAction(action);
-        for (auto* heading : menuBar()->actions()) {
-            if (!heading->menu()) continue;
-            for (auto* action : heading->menu()->actions())
-                if (!action->shortcuts().isEmpty() && !actions().contains(action)) addAction(action);
-        }
-        menuBar()->hide();
-    }
-    PaperWindowChrome::install(this, m_printOrder->masthead());
     setupStatusBar();
     setupConnections();
-    connectPrintOrder();
     qApp->installEventFilter(this);
 
     QSettings settings("StarProcessor", "App");
     const int storedScene = settings.value(
         "ui/processingScene",
         static_cast<int>(ProcessingScene::Nightscape)).toInt();
-    const bool hasPersistedProcessingSettings =
-        settings.contains("stackMethod");
-    const auto previous = static_cast<ProcessingScene>(std::clamp(storedScene, 0, 5));
-    const bool previousStill = previous == ProcessingScene::Nightscape ||
-                               previous == ProcessingScene::SingleFrame;
-    activateScene(previousStill ? previous : ProcessingScene::Nightscape,
-                  !previousStill || !hasPersistedProcessingSettings);
-    showPrintOrder();
+    activateScene(
+        static_cast<ProcessingScene>(std::clamp(storedScene, 0, 5)),
+        !settings.contains("stackMethod"));
 
     connect(m_updateManager, &UpdateManager::statusMessage,
             this, [this](const QString& message, int timeoutMs) {
@@ -115,26 +87,23 @@ MainWindow::MainWindow(QWidget* parent) : QMainWindow(parent) {
 }
 
 void MainWindow::importFiles(const QStringList& paths) {
-    if (!processingActive() && !paths.isEmpty()) {
-        m_projectPanel->addFiles(paths);
-    }
+    if (!paths.isEmpty() && !processingActive()) m_projectPanel->addFiles(paths);
 }
 
 void MainWindow::selectStartupScene(ProcessingScene scene) {
-    m_automaticStill = false;
     activateScene(scene);
 }
 
 void MainWindow::selectStartupInspectorOutput() {
-    showAdvanced(WorkflowStage::Output);
+    selectStartupWorkflowStage(WorkflowStage::Output);
 }
 
 void MainWindow::selectStartupWorkflowStage(WorkflowStage stage) {
-    showAdvanced(stage);
+    m_workflowRail->setCurrentStage(stage, true);
 }
 
 void MainWindow::loadStartupHistory(const QString& path) {
-    showAdvanced(WorkflowStage::Output);
+    selectStartupInspectorOutput();
     QTimer::singleShot(0, this, [this, path]() {
         loadRecentResultPreview(path);
     });
@@ -170,16 +139,12 @@ MainWindow::~MainWindow() {
 }
 
 void MainWindow::closeEvent(QCloseEvent* event) {
-    if (!m_orderFilePath.isEmpty() && !processingActive() && !confirmOrderReplacement()) {
-        event->ignore();
-        return;
-    }
-    if (m_paramsPanel) m_paramsPanel->saveCurrentSettings();
+    if (m_sceneActive) m_paramsPanel->saveCurrentSettings();
     QMainWindow::closeEvent(event);
 }
 
 void MainWindow::dragEnterEvent(QDragEnterEvent* event) {
-    if (!processingActive() && event->mimeData()->hasUrls()) {
+    if (!processingActive() && !FileDialogUtils::droppedRawFiles(event->mimeData()).isEmpty()) {
         event->acceptProposedAction();
     }
 }
@@ -190,23 +155,10 @@ void MainWindow::dropEvent(QDropEvent* event) {
         statusBar()->showMessage(QCoreApplication::translate("Nebulens", "处理中不能修改素材"), 3000);
         return;
     }
-    const QMimeData* mimeData = event->mimeData();
-    if (!mimeData->hasUrls()) return;
-
-    QStringList filePaths;
-    for (const QUrl& url : mimeData->urls()) {
-        if (url.isLocalFile()) {
-            filePaths.append(url.toLocalFile());
-        }
-    }
-
+    const QStringList filePaths = FileDialogUtils::droppedRawFiles(event->mimeData());
     if (!filePaths.isEmpty()) {
-        if (filePaths.size() == 1 && filePaths.first().endsWith(QStringLiteral(".nebprint"), Qt::CaseInsensitive)) {
-            requestOpenPrintOrder(filePaths.first());
-            event->acceptProposedAction();
-            return;
-        }
         importFiles(filePaths);
+        event->acceptProposedAction();
         statusBar()->showMessage(
             QCoreApplication::translate("Nebulens", "拖放导入 %1 个文件").arg(filePaths.size()),
             5000
@@ -232,8 +184,7 @@ void MainWindow::keyPressEvent(QKeyEvent* event) {
 }
 
 bool MainWindow::handleSingleKeyShortcut(QKeyEvent* event) {
-    if (!m_printOrder->showingDetailPage() ||
-        QApplication::activeModalWidget() ||
+    if (QApplication::activeModalWidget() ||
         QApplication::activePopupWidget()) {
         return false;
     }
@@ -302,25 +253,25 @@ bool MainWindow::handleSingleKeyShortcut(QKeyEvent* event) {
 }
 
 void MainWindow::setupCentralWidget() {
-    m_printOrder = new PrintOrderPanel(this);
-    setCentralWidget(m_printOrder);
-    auto* attachment = new QWidget(m_printOrder);
-    attachment->setObjectName(QStringLiteral("advancedDarkroom"));
-    m_printOrder->setDetailPage(attachment);
-    auto* mainLayout = new QVBoxLayout(attachment);
-    mainLayout->setContentsMargins(16, 2, 16, 4);
-    mainLayout->setSpacing(2);
+    auto* centralWidget = new QWidget(this);
+    setCentralWidget(centralWidget);
 
-    m_toolbar = new Toolbar(attachment);
+    auto* mainLayout = new QVBoxLayout(centralWidget);
+    mainLayout->setContentsMargins(0, 0, 0, 0);
+    mainLayout->setSpacing(0);
+
+    // 顶部工具栏
+    m_toolbar = new Toolbar(this);
     mainLayout->addWidget(m_toolbar);
 
-    m_workflowRail = new WorkflowRail(attachment);
-    mainLayout->addWidget(m_workflowRail);
-    auto* workspace = new QWidget(attachment);
+    auto* workspace = new QWidget(centralWidget);
     workspace->setObjectName(QStringLiteral("mainWorkspace"));
     auto* workspaceLayout = new QHBoxLayout(workspace);
     workspaceLayout->setContentsMargins(0, 0, 0, 0);
     workspaceLayout->setSpacing(0);
+
+    m_workflowRail = new WorkflowRail(workspace);
+    workspaceLayout->addWidget(m_workflowRail);
 
     // The image canvas keeps the largest share; the filmstrip is part of
     // the editor column instead of competing with it as a left panel.
@@ -391,6 +342,7 @@ int MainWindow::requiredFrameCount() const {
 }
 
 void MainWindow::activateScene(ProcessingScene scene, bool resetParameters) {
+    if (processingActive()) return;
     const bool changed = !m_sceneActive || m_scene != scene;
     m_scene = scene;
     m_sceneActive = true;
@@ -403,7 +355,6 @@ void MainWindow::activateScene(ProcessingScene scene, bool resetParameters) {
     }
     m_projectPanel->setScene(scene);
     m_toolbar->setScene(scene);
-    m_printOrder->setScene(scene);
     m_workflowRail->setScene(scene);
     for (WorkflowStage stage : {
              WorkflowStage::Alignment, WorkflowStage::Stacking,
@@ -420,7 +371,6 @@ void MainWindow::activateScene(ProcessingScene scene, bool resetParameters) {
 
 void MainWindow::updateProjectReadiness() {
     if (!m_sceneActive || m_resettingProject) return;
-    m_printOrder->setExposureTenths(m_paramsPanel->basicAdjustmentOptions().exposureTenths);
     const int count = m_projectPanel->includedFilePaths().size();
     const int required = requiredFrameCount();
     const bool calibrationReady = m_scene != ProcessingScene::DeepSky ||
@@ -443,12 +393,8 @@ void MainWindow::updateProjectReadiness() {
         calibrationSummary(m_paramsPanel->darkFlatFramePaths(),
                            m_paramsPanel->masterDarkFlatPath()),
         m_paramsPanel->deepSkyCalibrationInputsComplete());
-    m_toolbar->enableProcess(count >= required && calibrationReady);
-    m_startAction->setEnabled(processingActive() || (count >= required && calibrationReady));
-    m_printOrder->setProject(count, m_projectPanel->totalFileCount(),
-                             QFileInfo(m_projectPanel->currentFilePath()).fileName(),
-                             calibrationReady, m_paramsPanel->calibrationHint());
-    m_printOrder->setOutput(m_paramsPanel->outputFormat(), m_paramsPanel->outputPath());
+    m_readyToProcess = count >= required && calibrationReady;
+    refreshTaskActions();
     m_workflowRail->setStageComplete(
         WorkflowStage::Assets, count >= required);
     m_workflowRail->setStageComplete(
@@ -460,14 +406,16 @@ void MainWindow::updateProjectReadiness() {
         WorkflowStage::Calibration, count >= required && !calibrationReady);
     m_toolbar->setProjectSummary(
         count > 0
-            ? QCoreApplication::translate("Nebulens", "选用 %1 / %2 张").arg(count).arg(m_projectPanel->totalFileCount())
-            : QCoreApplication::translate("Nebulens", "尚未选用原片"));
+            ? QCoreApplication::translate("Nebulens", "%1 · %2 张素材").arg(sceneName()).arg(count)
+            : QCoreApplication::translate("Nebulens", "%1 · 等待素材").arg(sceneName()));
     m_paramsPanel->updateRefFrameList(m_projectPanel->includedFilePaths());
+    m_paramsPanel->setSelectedReferenceFrame(m_projectPanel->referenceFramePath());
     m_paramsPanel->setAssetSummary(
         m_projectPanel->totalFileCount(), count,
         QFileInfo(m_projectPanel->referenceFramePath()).fileName(),
         count >= required);
 
+    if (processingActive()) return;
     if (count >= required && calibrationReady) {
         if ((m_scene == ProcessingScene::Nightscape ||
              m_scene == ProcessingScene::SkyGround) && count >= 2) {
@@ -497,8 +445,6 @@ void MainWindow::setupMenuBar() {
     // 文件菜单
     auto* fileMenu = menuBar()->addMenu(
         QCoreApplication::translate("Nebulens", "文件"));
-    addDocumentActions(fileMenu);
-    fileMenu->addSeparator();
 
     auto* importAction = new QAction(
         QCoreApplication::translate("Nebulens", "导入 RAW..."), this);
@@ -514,12 +460,10 @@ void MainWindow::setupMenuBar() {
 
     fileMenu->addSeparator();
 
-    auto* clearAction = new QAction(
+    m_clearAction = new QAction(
         QCoreApplication::translate("Nebulens", "清空项目"), this);
-    connect(clearAction, &QAction::triggered, this, [this] {
-        if (m_orderFilePath.isEmpty() || confirmOrderReplacement()) resetProject();
-    });
-    fileMenu->addAction(clearAction);
+    connect(m_clearAction, &QAction::triggered, this, &MainWindow::resetProject);
+    fileMenu->addAction(m_clearAction);
 
     fileMenu->addSeparator();
     auto* preferences = fileMenu->addAction(QCoreApplication::translate("Nebulens", "设置"));
@@ -536,23 +480,17 @@ void MainWindow::setupMenuBar() {
     auto* editMenu = menuBar()->addMenu(
         QCoreApplication::translate("Nebulens", "编辑"));
 
-    auto* removeAction = new QAction(
+    m_removeAction = new QAction(
         QCoreApplication::translate("Nebulens", "移除所选"), this);
-    removeAction->setShortcut(QKeySequence::Delete);
-    connect(removeAction, &QAction::triggered, this, [this]() {
+    m_removeAction->setShortcut(QKeySequence::Delete);
+    connect(m_removeAction, &QAction::triggered, this, [this]() {
         if (!processingActive()) m_projectPanel->removeSelected();
     });
-    editMenu->addAction(removeAction);
+    editMenu->addAction(m_removeAction);
 
     // 视图菜单
     auto* viewMenu = menuBar()->addMenu(
         QCoreApplication::translate("Nebulens", "视图"));
-    auto* returnToForm = viewMenu->addAction(QCoreApplication::translate("Nebulens", "冲印单"), this,
-                                             &MainWindow::showPrintOrder);
-    returnToForm->setShortcut(QKeySequence(QStringLiteral("Alt+Left")));
-    viewMenu->addAction(QCoreApplication::translate("Nebulens", "冲印参数"), this,
-                        [this]() { showAdvanced(m_workflowRail->currentStage()); });
-    viewMenu->addSeparator();
 
     auto* cycleCompareAction = new QAction(
         QCoreApplication::translate("Nebulens", "循环对比"), this);
@@ -612,7 +550,6 @@ void MainWindow::setupMenuBar() {
         QCoreApplication::translate("Nebulens", "导出结果"), this);
     m_exportAction->setShortcut(QKeySequence("Ctrl+E"));
     connect(m_exportAction, &QAction::triggered, this, &MainWindow::onExportClicked);
-    m_exportAction->setEnabled(false);
     processMenu->addAction(m_exportAction);
 
     // 帮助菜单
@@ -662,18 +599,15 @@ void MainWindow::setupStatusBar() {
 }
 
 void MainWindow::setWorkflowStage(int stage, const QString& status, bool complete) {
-    const int normalizedStage = std::clamp(stage, 0, 3);
-    const bool activeFormalTask =
-        m_worker && m_worker->isRunning();
-    if ((activeFormalTask || complete) && normalizedStage >= 1) {
+    if ((m_worker || complete) && stage >= 1) {
         m_workflowRail->setStageComplete(
             WorkflowStage::Calibration, true);
     }
-    if ((activeFormalTask || complete) && normalizedStage >= 2) {
+    if ((m_worker || complete) && stage >= 2) {
         m_workflowRail->setStageComplete(
             WorkflowStage::Alignment, true);
     }
-    if ((activeFormalTask || complete) && normalizedStage >= 3) {
+    if ((m_worker || complete) && stage >= 3) {
         m_workflowRail->setStageComplete(
             WorkflowStage::Stacking, true);
     }
@@ -696,9 +630,7 @@ void MainWindow::setupConnections() {
     // Toolbar 信号
     connect(m_toolbar, &Toolbar::importFilesClicked, this, &MainWindow::onImportClicked);
     connect(m_toolbar, &Toolbar::importFolderClicked, this, &MainWindow::onImportFolderClicked);
-    connect(m_toolbar, &Toolbar::clearProjectClicked, this, [this] {
-        if (m_orderFilePath.isEmpty() || confirmOrderReplacement()) resetProject();
-    });
+    connect(m_toolbar, &Toolbar::clearProjectClicked, this, &MainWindow::resetProject);
     connect(m_toolbar, &Toolbar::startProcessClicked, this, &MainWindow::onProcessClicked);
     connect(m_toolbar, &Toolbar::exportResultClicked, this, &MainWindow::onExportClicked);
     connect(m_toolbar, &Toolbar::settingsClicked, this, [this]() {
@@ -711,15 +643,9 @@ void MainWindow::setupConnections() {
             this, &MainWindow::showShortcutsDialog);
     connect(m_toolbar, &Toolbar::aboutClicked, this, &MainWindow::onAboutClicked);
     connect(m_toolbar, &Toolbar::sceneChanged,
-            this, [this](ProcessingScene scene) {
-                m_automaticStill = false;
-                activateScene(scene, true);
-            });
+            this, [this](ProcessingScene scene) { activateScene(scene); });
     connect(m_workflowRail, &WorkflowRail::stageChanged,
             m_paramsPanel, &ParamsPanel::showWorkflowStage);
-    connect(m_workflowRail, &WorkflowRail::stageChanged, this, [this] {
-        if (m_sceneActive && !processingActive()) refreshPrintOrderResult();
-    });
     connect(m_projectPanel, &ProjectPanel::calibrationSettingsRequested,
             m_paramsPanel, &ParamsPanel::showCalibrationSettings);
     connect(m_projectPanel, &ProjectPanel::undoAvailabilityChanged,
@@ -741,8 +667,7 @@ void MainWindow::setupConnections() {
 
     // 文件选择 -> 预览加载
     connect(m_projectPanel, &ProjectPanel::fileSelected, this, [this](const QString& filePath) {
-        m_sourceProof = {};
-        m_sourcePreviewFailed = false;
+        if (m_resettingProject) return;
         m_previewPanel->loadImage(filePath);
         m_previewPanel->setResultAvailable(
             !m_cachedStackedData.empty() ||
@@ -751,7 +676,7 @@ void MainWindow::setupConnections() {
         if (m_scene == ProcessingScene::SingleFrame) {
             handleProcessingParametersChanged();
         } else {
-            refreshPrintOrderResult();
+            refreshExportAction();
         }
         statusBar()->showMessage(
             QCoreApplication::translate("Nebulens", "正在加载：%1").arg(QFileInfo(filePath).fileName()));
@@ -764,9 +689,6 @@ void MainWindow::setupConnections() {
                     filePath, image, iso, exposureTime, aperture,
                     focalLength);
                 if (m_projectPanel->currentFilePath() == filePath) {
-                    m_sourceProof = image;
-                    m_sourcePreviewFailed = false;
-                    refreshPrintOrderResult();
                     if (!m_editedSkyGroundMask.empty() &&
                         m_editedMaskSourceFile == filePath &&
                         m_editedMaskProjectFiles ==
@@ -796,9 +718,6 @@ void MainWindow::setupConnections() {
             [this](const QString& filePath) {
                 m_projectPanel->requestThumbnail(filePath);
                 if (m_projectPanel->currentFilePath() == filePath) {
-                    m_sourceProof = {};
-                    m_sourcePreviewFailed = true;
-                    refreshPrintOrderResult();
                     statusBar()->showMessage(
                         QCoreApplication::translate("Nebulens", "预览加载失败：%1")
                             .arg(QFileInfo(filePath).fileName()),
@@ -858,8 +777,6 @@ void MainWindow::setupConnections() {
     // 文件变化 -> 更新按钮状态 & 参考帧列表 & 智能推荐堆栈算法
     connect(m_projectPanel, &ProjectPanel::filesChanged, this, [this]() {
         if (m_resettingProject) return;
-        adaptStillScene();
-        if (m_projectPanel->currentFilePath().isEmpty()) m_sourceProof = {};
         if (!m_editedSkyGroundMask.empty() &&
             m_editedMaskProjectFiles != m_projectPanel->filePaths()) {
             m_editedSkyGroundMask.clear();
@@ -878,23 +795,24 @@ void MainWindow::setupConnections() {
         m_workflowRail->setStageComplete(WorkflowStage::Adjustment, false);
         m_workflowRail->setStageComplete(WorkflowStage::Output, false);
         updateProjectReadiness();
-        refreshExportAction();
     });
 
-    // 参考帧变化
+    connect(m_paramsPanel, &ParamsPanel::referenceChoiceChanged, this,
+            [this](const QString& path) {
+                if (!m_resettingProject && !processingActive()) m_projectPanel->setReferenceFrame(path);
+                m_paramsPanel->setSelectedReferenceFrame(m_projectPanel->referenceFramePath());
+            });
     connect(m_projectPanel, &ProjectPanel::referenceFrameChanged, this, [this]() {
+        if (m_resettingProject) return;
         const QString projectReference =
             m_projectPanel->referenceFramePath();
         const bool referenceLeavesEditedMask =
             !m_editedSkyGroundMask.empty() &&
             !projectReference.isEmpty() &&
             projectReference != m_editedMaskSourceFile;
-        // Keep the right-panel selector and context-menu reference as one
-        // user-visible setting. ParamsPanel emits its normal change signal,
-        // which also clears an edited mask tied to a different frame.
+        // Both controls reflect the reference owned by the project.
         m_paramsPanel->setSelectedReferenceFrame(projectReference);
-        const bool discarded = referenceLeavesEditedMask ||
-            discardEditedMaskForDifferentReference();
+        const bool discarded = discardEditedMaskForDifferentReference() || referenceLeavesEditedMask;
         statusBar()->showMessage(
             discarded
                 ? QCoreApplication::translate("Nebulens",
@@ -918,6 +836,7 @@ void MainWindow::setupConnections() {
             });
     connect(m_previewPanel, &PreviewPanel::editedMaskChanged,
             this, [this]() {
+                if (m_resettingProject) return;
                 if (m_previewPanel->hasEditedMask()) {
                     m_editedSkyGroundMask = m_previewPanel->editedMask();
                     m_editedSkyGroundMaskWidth =
@@ -928,8 +847,6 @@ void MainWindow::setupConnections() {
                         m_projectPanel->filePaths();
                     m_editedMaskSourceFile = m_maskOverlaySourceFile;
                     if (!m_editedMaskSourceFile.isEmpty()) {
-                        m_paramsPanel->setSelectedReferenceFrame(
-                            m_editedMaskSourceFile);
                         if (m_projectPanel->referenceFramePath() !=
                             m_editedMaskSourceFile) {
                             m_projectPanel->setReferenceFrame(
@@ -1040,8 +957,91 @@ QString MainWindow::formatExposureTime(double seconds) {
 }
 
 bool MainWindow::processingActive() const {
-    // Qt 线程可能已结束，但 UI 的 finished 回调仍在队列中，此时仍须锁住项目。
+    // A stopped thread can still have its completion queued on the UI thread.
     return m_worker || m_exportWorker;
+}
+
+void MainWindow::refreshTaskActions() {
+    const bool busy = processingActive();
+    m_toolbar->enableProcess(m_readyToProcess);
+    m_startAction->setEnabled(busy || m_readyToProcess);
+    m_clearAction->setEnabled(!busy);
+    m_removeAction->setEnabled(!busy);
+    refreshExportAction();
+}
+
+void MainWindow::refreshExportAction() {
+    const bool current = m_scene != ProcessingScene::Timelapse &&
+        !m_resettingProject && !processingActive() &&
+        !m_cachedStackedData.empty() && !m_lastProcessedSignature.isEmpty() &&
+        !m_previewPanel->isShowingHistoryResult() &&
+        currentProcessingSignature() == m_lastProcessedSignature;
+    m_toolbar->enableExport(current);
+    m_exportAction->setEnabled(current);
+}
+
+void MainWindow::unlockTask() {
+    m_toolbar->setProcessing(false);
+    m_projectPanel->setEditingEnabled(true);
+    m_paramsPanel->setEnabled(true);
+    m_inlineProgress->setRange(0, 100);
+    m_taskStatusBar->setProgressVisible(false);
+    refreshTaskActions();
+}
+
+void MainWindow::resetProject() {
+    if (processingActive()) return;
+    m_resettingProject = true;
+    ++m_projectGeneration;
+    for (auto* worker : m_activeMaskPreviewWorkers) worker->requestInterruption();
+    // The set still tracks outstanding workers; their callbacks must not restore a mask.
+    m_maskPreviewWorker = nullptr;
+    if (m_historyPreviewWorker) m_historyPreviewWorker->requestInterruption();
+    invalidateCachedResult();
+    m_lastValidResultPreview = {};
+    m_lastValidResultPreviewKey.clear();
+    m_resultWasVisibleBeforeRun = false;
+    m_editedSkyGroundMask.clear();
+    m_editedSkyGroundMaskWidth = m_editedSkyGroundMaskHeight = 0;
+    m_editedMaskProjectFiles.clear();
+    m_editedMaskSourceFile.clear();
+    m_maskOverlaySourceFile.clear();
+    ++m_editedMaskRevision;
+    m_projectPanel->clearFiles();
+    m_previewPanel->clearMaskOverlay();
+    m_previewPanel->clearImage();
+    m_paramsPanel->clearProjectSources();
+    for (const auto stage : {WorkflowStage::Alignment, WorkflowStage::Stacking,
+                            WorkflowStage::Adjustment, WorkflowStage::Output}) {
+        m_workflowRail->setStageComplete(stage, false);
+        m_workflowRail->setStageWarning(stage, false);
+    }
+    m_resettingProject = false;
+    updateProjectReadiness();
+    statusBar()->showMessage(QCoreApplication::translate("Nebulens", "项目已清空"), 3000);
+}
+
+void MainWindow::finishStaleDelivery(const QString& savedPath) {
+    const bool wasViewingResult = m_previewPanel->isShowingResult();
+    invalidateCachedResult();
+    m_paramsPanel->setProcessingReport({});
+    if (wasViewingResult) {
+        const QString source = m_projectPanel->currentFilePath();
+        m_previewPanel->clearImage();
+        if (!source.isEmpty()) m_previewPanel->loadImage(source);
+    }
+    m_previewPanel->setResultAvailable(!m_lastValidResultPreview.isNull());
+    for (const auto stage : {WorkflowStage::Alignment, WorkflowStage::Stacking,
+                            WorkflowStage::Adjustment, WorkflowStage::Output}) {
+        m_workflowRail->setStageComplete(stage, false);
+    }
+    QString message = QCoreApplication::translate("Nebulens", "结果需要更新");
+    if (!savedPath.isEmpty()) {
+        m_paramsPanel->refreshRecentResults();
+        message += QStringLiteral(" | ") +
+            QCoreApplication::translate("Nebulens", "已导出到：%1").arg(savedPath);
+    }
+    statusBar()->showMessage(message, 5000);
 }
 
 QString MainWindow::effectiveReferenceFrame() const {
@@ -1055,9 +1055,9 @@ QString MainWindow::effectiveSingleFrameSource() const {
     if (files.isEmpty()) return QString();
     QString source = m_projectPanel->currentFilePath();
     if (source.isEmpty() || !files.contains(source)) source = files.first();
-    // 保留胶片带里的素材身份；两个入口即使指向同一文件，回执也要标对被选中的那一行。
-    // 文件实体及变更时间已由 ProjectPanel::processingSourceSignature 单独核验。
-    return source;
+    const QFileInfo info(source);
+    const QString canonical = info.canonicalFilePath();
+    return canonical.isEmpty() ? info.absoluteFilePath() : canonical;
 }
 
 bool MainWindow::discardEditedMaskForDifferentReference() {
@@ -1102,8 +1102,6 @@ QString MainWindow::currentProcessingSignature() const {
 void MainWindow::handleProcessingParametersChanged() {
     if (m_resettingProject) return;
     updateProjectReadiness();
-    refreshPrintOrderResult();
-    refreshExportAction();
     if (m_cachedStackedData.empty() || processingActive()) return;
     if (m_paramsPanel->hasModifiedCameraGrayPoint() &&
         !m_lastProcessedUpstreamSignature.isEmpty() &&
@@ -1126,6 +1124,7 @@ void MainWindow::handleProcessingParametersChanged() {
         m_workflowRail->setStageComplete(WorkflowStage::Adjustment, false);
     }
     m_workflowRail->setStageComplete(WorkflowStage::Output, current);
+    refreshExportAction();
     if (current) {
         cancelQuickPreview(false);
         setWorkflowStage(3,
@@ -1136,15 +1135,15 @@ void MainWindow::handleProcessingParametersChanged() {
             showBestAvailableResult();
         }
     } else if (quickPreviewEligible()) {
+        if (m_previewPanel->isShowingResult()) {
+            m_previewPanel->setResultLabel(
+                QCoreApplication::translate("Nebulens", "参数已修改 · 这是上次处理的成片"));
+        }
         if (currentQuickPreviewAvailable()) {
             if (m_previewPanel->isShowingResult()) showBestAvailableResult();
             setWorkflowStage(3, QCoreApplication::translate("Nebulens",
                 "快速预览已更新 · 完整导出需重新处理"));
         } else {
-            if (m_previewPanel->isShowingResult()) {
-                m_previewPanel->setResultLabel(
-                    QCoreApplication::translate("Nebulens", "参数已修改 · 这是上次处理的成片"));
-            }
             scheduleQuickPreview();
         }
     } else {
@@ -1200,9 +1199,8 @@ FinishingOptions MainWindow::currentFinishingOptions() const {
 bool MainWindow::quickPreviewEligible() const {
     return m_scene != ProcessingScene::Timelapse &&
         m_quickPreviewSource && !m_quickPreviewSource->empty() &&
-        currentUpstreamSignature() == m_lastProcessedUpstreamSignature &&
-        m_lastProcessedUpstreamSignature + QStringLiteral("||") +
-            m_paramsPanel->finishingSignature() != m_lastProcessedSignature;
+        currentUpstreamSignature() ==
+            m_lastProcessedUpstreamSignature;
 }
 
 bool MainWindow::currentQuickPreviewAvailable() const {
@@ -1212,8 +1210,8 @@ bool MainWindow::currentQuickPreviewAvailable() const {
 }
 
 void MainWindow::showBestAvailableResult() {
-    // 像素有效性跟随调整参数；同一项目、同一几何的观察位置应跨调整保留。
-    const QString contentKey = QStringLiteral("result:%1:").arg(m_orderGeneration) +
+    // Preserve the observation point across finishing-only previews.
+    const QString contentKey = QStringLiteral("result:%1:").arg(m_projectGeneration) +
                                m_lastProcessedUpstreamSignature;
     if (currentQuickPreviewAvailable()) {
         if (!m_cachedBeforePreview.isNull()) {
@@ -1242,6 +1240,7 @@ void MainWindow::showBestAvailableResult() {
             m_previewPanel->clearSelectedPoint();
         }
         m_previewPanel->setResultAvailable(true, true);
+        refreshExportAction();
         return;
     }
     if (m_cachedStackedData.empty()) {
@@ -1251,8 +1250,8 @@ void MainWindow::showBestAvailableResult() {
                 m_lastValidResultPreviewKey,
                 QCoreApplication::translate("Nebulens", "上次有效结果 · 只读"));
             m_previewPanel->setResultAvailable(true, true);
-            m_toolbar->enableExport(false);
         }
+        refreshExportAction();
         return;
     }
     if (!m_cachedBeforePreview.isNull()) {
@@ -1308,7 +1307,7 @@ void MainWindow::scheduleQuickPreview() {
 
 void MainWindow::startQuickPreview() {
     if (!quickPreviewEligible() || processingActive()) return;
-    if (m_quickPreviewWorker && m_quickPreviewWorker->isRunning()) {
+    if (m_quickPreviewWorker) {
         m_quickPreviewPending = true;
         m_quickPreviewWorker->requestCancel();
         return;
@@ -1340,13 +1339,9 @@ void MainWindow::startQuickPreview() {
                     worker->errorString().isEmpty()) {
                     std::vector<uint16_t> result = worker->takeResult();
                     if (!result.empty()) {
-                        m_quickProof = ImageExporter::makeRgb16Proof(
-                            result, m_quickPreviewWidth, m_quickPreviewHeight);
                         m_cachedQuickPreviewResult = std::move(result);
                         m_quickPreviewSignature = finishingSignature;
-                        refreshPrintOrderResult();
                         showBestAvailableResult();
-                        m_toolbar->enableExport(false);
                         setWorkflowStage(3, QCoreApplication::translate("Nebulens",
                             "快速预览已更新 · 完整导出需重新处理"));
                         const StarReductionStats& starStats =
@@ -1382,7 +1377,7 @@ void MainWindow::startQuickPreview() {
                 worker->deleteLater();
                 if (m_quickPreviewPending && quickPreviewEligible()) {
                     m_quickPreviewPending = false;
-                    m_quickPreviewTimer->start(0);
+                    m_quickPreviewTimer->start();
                 }
             });
     worker->start();
@@ -1390,13 +1385,9 @@ void MainWindow::startQuickPreview() {
 
 void MainWindow::invalidateCachedResult() {
     cancelQuickPreview(false);
-    clearDeliveryReceipt();
-    m_formalFrameReceipt = {};
     m_cachedStackedData.clear();
     m_cachedStackedData.shrink_to_fit();
     m_cachedBeforePreview = QImage();
-    m_formalProof = {};
-    m_quickProof = {};
     m_cachedBeforeBlackPoint = 0;
     m_cachedBeforeWhitePoint = 65535;
     m_cachedWidth = 0;
@@ -1411,7 +1402,7 @@ void MainWindow::invalidateCachedResult() {
     m_quickPreviewSignature.clear();
     m_lastProcessedSignature.clear();
     m_lastProcessedUpstreamSignature.clear();
-    if (m_toolbar) m_toolbar->enableExport(false);
+    refreshExportAction();
     if (m_previewPanel) {
         m_previewPanel->setResultAvailable(false);
         m_previewPanel->clearComparison();
@@ -1419,17 +1410,14 @@ void MainWindow::invalidateCachedResult() {
 }
 
 void MainWindow::markCachedResultStale(const QString& reason) {
-    clearDeliveryReceipt();
     cancelQuickPreview(false);
     m_quickPreviewSource.reset();
     m_quickPreviewMask.reset();
-    m_quickProof = {};
     m_cachedQuickPreviewResult.clear();
     m_cachedQuickPreviewResult.shrink_to_fit();
     m_quickPreviewWidth = 0;
     m_quickPreviewHeight = 0;
     m_quickPreviewSignature.clear();
-    refreshPrintOrderResult();
     refreshExportAction();
     if (!m_previewPanel || m_cachedStackedData.empty()) return;
     const bool viewingResult = m_previewPanel->isShowingResult();
@@ -1448,7 +1436,7 @@ void MainWindow::restoreLastValidResultAfterFailedRun() {
     } else {
         m_previewPanel->setResultAvailable(true, false);
     }
-    m_toolbar->enableExport(false);
+    refreshExportAction();
 }
 
 void MainWindow::onImportClicked() {
@@ -1495,7 +1483,8 @@ void MainWindow::onImportFolderClicked() {
             fullPaths.append(directory.absoluteFilePath(f));
         }
         if (!fullPaths.isEmpty()) {
-            importFiles(fullPaths);
+            if (!m_sceneActive) activateScene(ProcessingScene::Nightscape);
+            m_projectPanel->addFiles(fullPaths);
             statusBar()->showMessage(
                 QCoreApplication::translate("Nebulens", "从文件夹导入 %1 个文件").arg(fullPaths.size()),
                 5000
@@ -1538,24 +1527,28 @@ void MainWindow::onAboutClicked() {
     QMessageBox::about(
         this,
         QCoreApplication::translate("Nebulens", "关于 Nebulens"),
-        QStringLiteral("Nebulens %1\n%2\nMIT License")
-            .arg(QCoreApplication::applicationVersion(),
-                 QCoreApplication::translate("Nebulens", "星空影像工作台"))
+        QCoreApplication::translate("Nebulens", "Nebulens\n"
+        "版本 " STARPROCESSOR_VERSION "\n"
+        "星空影像工作台\n"
+        "MIT License")
     );
 }
 
 void MainWindow::onProcessClicked() {
-    if (m_worker && m_worker->isRunning()) {
-        m_worker->requestCancel();
-        setWorkflowStage(1, QCoreApplication::translate("Nebulens", "正在安全停止..."));
+    if (m_worker) {
+        if (m_worker->isRunning()) {
+            m_worker->requestCancel();
+            statusBar()->showMessage(QCoreApplication::translate("Nebulens", "正在安全停止..."));
+        }
         return;
     }
-    if (m_exportWorker && m_exportWorker->isRunning()) {
-        m_exportWorker->requestCancel();
-        setWorkflowStage(3, QCoreApplication::translate("Nebulens", "正在取消导出..."));
+    if (m_exportWorker) {
+        if (m_exportWorker->isRunning()) {
+            m_exportWorker->requestCancel();
+            statusBar()->showMessage(QCoreApplication::translate("Nebulens", "正在取消导出..."));
+        }
         return;
     }
-    if (processingActive()) return;
     if (m_previewPanel->maskRefinementActive()) {
         statusBar()->showMessage(
             QCoreApplication::translate("Nebulens", "请等待地景蒙版精修完成"), 3000);
@@ -1566,7 +1559,7 @@ void MainWindow::onProcessClicked() {
     auto files = m_projectPanel->includedFilePaths();
     if (files.size() < requiredFrameCount()) {
         QMessageBox::warning(
-            this, QCoreApplication::translate("Nebulens", "处理"),
+            this, "处理",
             requiredFrameCount() == 1
                 ? QCoreApplication::translate("Nebulens", "请先导入 1 张 RAW 图像")
                 : requiredFrameCount() == 3
@@ -1625,16 +1618,15 @@ void MainWindow::onProcessClicked() {
         }
     }
 
-    // Do not let a bounded preview and a full RAW task compete for memory.
-    // Wait only after validation, so a rejected run leaves the useful
-    // preview on screen.
-    cancelQuickPreview(true);
-
-    // 保存当前参数设置
-    m_paramsPanel->saveCurrentSettings();
-
+    const ProcessingScene scene = m_scene;
+    const FinishingOptions finish = currentFinishingOptions();
+    const bool applyEditedMask = finish.skyGroundSeparation &&
+        scene != ProcessingScene::StarTrail &&
+        m_paramsPanel->skyGroundMode() == SkyGroundMask::AutoDetect &&
+        !m_editedSkyGroundMask.empty() &&
+        m_editedMaskProjectFiles == m_projectPanel->filePaths();
     QString refFrame = effectiveReferenceFrame();
-    if (!m_editedSkyGroundMask.empty()) {
+    if (applyEditedMask) {
         if (refFrame.isEmpty()) {
             // The edited mask is expressed in one source frame's
             // coordinates. Pin automatic selection to that frame so the
@@ -1651,6 +1643,11 @@ void MainWindow::onProcessClicked() {
             return;
         }
     }
+
+    // Avoid competing with the full task for memory, but leave the preview
+    // undisturbed when validation rejects the run.
+    cancelQuickPreview(true);
+    m_paramsPanel->saveCurrentSettings();
 
     // 2. 构建参数
     ProcessingWorker::Params params;
@@ -1684,7 +1681,6 @@ void MainWindow::onProcessClicked() {
         m_paramsPanel->autoRejectLowQualityFrames();
     params.photometricNormalizationEnabled =
         m_paramsPanel->photometricNormalizationEnabled();
-    const FinishingOptions finish = currentFinishingOptions();
     params.noiseReductionEnabled = finish.noiseReductionEnabled;
     params.noiseReductionStrength = finish.noiseReductionStrength;
     params.modifiedCameraColorEnabled = finish.modifiedCameraColorEnabled;
@@ -1703,10 +1699,7 @@ void MainWindow::onProcessClicked() {
     params.skyGroundMode = m_paramsPanel->skyGroundMode();
     params.userMaskPath = m_paramsPanel->userMaskPath();
     params.featherRadius = m_paramsPanel->featherRadius();
-    if (params.skyGroundSepEnabled &&
-        params.skyGroundMode == SkyGroundMask::AutoDetect &&
-        !m_editedSkyGroundMask.empty() &&
-        m_editedMaskProjectFiles == m_projectPanel->filePaths()) {
+    if (applyEditedMask) {
         params.editedSkyGroundMask = m_editedSkyGroundMask;
         params.editedSkyGroundMaskWidth = m_editedSkyGroundMaskWidth;
         params.editedSkyGroundMaskHeight = m_editedSkyGroundMaskHeight;
@@ -1720,8 +1713,11 @@ void MainWindow::onProcessClicked() {
     m_resultWasVisibleBeforeRun = m_previewPanel->isShowingResult();
     invalidateCachedResult();
     const QString upstreamSignature = currentUpstreamSignature();
-    const DeliverySnapshot snapshot{m_orderGeneration,
-        upstreamSignature + QStringLiteral("||") + m_paramsPanel->finishingSignature()};
+    const QString processingSignature = upstreamSignature + QStringLiteral("||") +
+                                        m_paramsPanel->finishingSignature();
+    const QString stackMethod = params.stackMethod;
+    auto* worker = new ProcessingWorker(files, refFrame, std::move(params), this);
+    m_worker = worker;
     m_toolbar->setProcessing(true);
     // Worker parameters and source paths are immutable once captured.
     // Disable their editors so the visible project always describes the
@@ -1730,60 +1726,52 @@ void MainWindow::onProcessClicked() {
     m_paramsPanel->setEnabled(false);
     m_inlineProgress->setValue(0);
     m_taskStatusBar->setProgressVisible(true);
-    setWorkflowStage(
-        m_scene == ProcessingScene::DeepSky ? 0 : 1,
-        m_scene == ProcessingScene::DeepSky
+    refreshTaskActions();
+    statusBar()->showMessage(
+        scene == ProcessingScene::DeepSky
             ? QCoreApplication::translate("Nebulens", "正在准备 Bayer 校准")
             : QCoreApplication::translate("Nebulens", "正在准备处理"));
 
-    // 创建后台线程。进度与取消都留在主窗口，不再弹出第二个窗口。
-    // 单张精修只提交选中的一张；回执仍需辨别片列中的未提交项和手动排除项。
-    const auto projectLights = m_projectPanel->allFilePaths();
-    const auto manualExclusions = m_projectPanel->excludedFilePaths();
-    auto* worker = new ProcessingWorker(files, refFrame, params, this);
-    m_worker = worker;
-    setTaskFeedback(true, 0, QCoreApplication::translate("Nebulens", "正在准备处理"));
-    refreshPrintOrderResult();
-    refreshExportAction();
-    connect(worker, &ProcessingWorker::phaseChanged, this, [this, worker](ProcessingWorker::Phase phase) {
+    connect(worker, &ProcessingWorker::phaseChanged, this,
+            [this, worker, scene](ProcessingWorker::Phase phase) {
         if (m_worker != worker) return;
         using Phase = ProcessingWorker::Phase;
         WorkflowStage stage = WorkflowStage::Output;
         switch (phase) {
-        case Phase::Preparation: stage = m_scene == ProcessingScene::DeepSky ? WorkflowStage::Calibration : WorkflowStage::Assets; break;
+        case Phase::Preparation:
+            stage = scene == ProcessingScene::DeepSky ? WorkflowStage::Calibration
+                                                       : WorkflowStage::Assets;
+            break;
         case Phase::Alignment: stage = WorkflowStage::Alignment; break;
         case Phase::Stacking: stage = WorkflowStage::Stacking; break;
-        case Phase::Adjustment: stage = WorkflowStage::Adjustment; break;
+        case Phase::Adjustment: stage = scene == ProcessingScene::Timelapse
+                                            ? WorkflowStage::Stacking : WorkflowStage::Adjustment;
+            break;
         case Phase::Output: break;
         }
-        // 阶段由任务直接报告。翻译只影响文案，不决定导航和输出状态。
         m_workflowRail->setCurrentStage(stage, true);
+        setWorkflowStage(std::min(static_cast<int>(phase), 3), statusBar()->currentMessage());
     });
     connect(worker, &ProcessingWorker::stageMessage, this, [this, worker](const QString& message) {
-        if (m_worker != worker) return;
-        setTaskFeedback(true, m_taskProgress, message);
-        statusBar()->showMessage(message);
+        if (m_worker == worker) statusBar()->showMessage(message);
     });
     connect(worker, &ProcessingWorker::progress, this, [this, worker](int value) {
         if (m_worker != worker) return;
         m_inlineProgress->setValue(value);
         m_toolbar->setProgress(value);
-        setTaskFeedback(true, value, m_taskMessage);
     });
-    connect(worker, &ProcessingWorker::finished, this, [this, worker, snapshot, upstreamSignature,
-                                                        projectLights, manualExclusions]() {
+    connect(worker, &ProcessingWorker::finished, this,
+            [this, worker, scene, upstreamSignature, processingSignature, stackMethod]() {
         if (m_worker != worker) {
             worker->deleteLater();
             return;
         }
-        QString failureDialog;
-        if (!matchesDeliverySnapshot(snapshot)) {
+        QString failure;
+        if (processingSignature != currentProcessingSignature()) {
             finishStaleDelivery(!worker->wasCancelled() && worker->errorString().isEmpty()
                 ? worker->outputFile() : QString());
         } else if (worker->wasCancelled()) {
             restoreLastValidResultAfterFailedRun();
-            setTaskFeedback(false, -1,
-                QCoreApplication::translate("Nebulens", "处理已取消，可调整参数后重试"));
             setWorkflowStage(1, QCoreApplication::translate("Nebulens", "处理已取消，可调整参数后重试"));
             statusBar()->showMessage(QCoreApplication::translate(
                 "Nebulens", "处理已取消"), 3000);
@@ -1813,10 +1801,8 @@ void MainWindow::onProcessClicked() {
                     std::make_shared<const std::vector<uint8_t>>(
                         std::move(quickMask));
             }
-            m_lastProcessedSignature = snapshot.processingSignature;
+            m_lastProcessedSignature = processingSignature;
             m_lastProcessedUpstreamSignature = upstreamSignature;
-            m_formalProof = ImageExporter::makeRgb16Proof(
-                m_cachedStackedData, m_cachedWidth, m_cachedHeight);
 
             showBestAvailableResult();
             m_workflowRail->setStageComplete(
@@ -1830,10 +1816,7 @@ void MainWindow::onProcessClicked() {
             m_lastValidResultPreview = m_previewPanel->currentImage();
             m_lastValidResultPreviewKey =
                 QStringLiteral("last-valid:") + m_lastProcessedSignature;
-            m_formalFrameReceipt = worker->frameReceipt(projectLights, manualExclusions);
-            publishDeliveryReceipt(worker->outputFile());
-            setTaskFeedback(false, 100, {});
-            int frameCount = m_cachedFrameCount;
+            const int frameCount = m_cachedFrameCount;
             const QString referenceName = QFileInfo(
                 worker->selectedReferenceFrame()).fileName();
             const int rejectedCount = worker->qualityRejectedFiles().size();
@@ -1843,9 +1826,9 @@ void MainWindow::onProcessClicked() {
             reportLines << QCoreApplication::translate("Nebulens", "输出：%1×%2，%3 帧")
                                .arg(m_cachedWidth).arg(m_cachedHeight)
                                .arg(frameCount);
-            if (m_scene != ProcessingScene::SingleFrame &&
-                m_scene != ProcessingScene::Timelapse &&
-                m_scene != ProcessingScene::StarTrail) {
+            if (scene != ProcessingScene::SingleFrame &&
+                scene != ProcessingScene::Timelapse &&
+                scene != ProcessingScene::StarTrail) {
                 reportLines << QCoreApplication::translate("Nebulens",
                     "对齐：RMS %1 px，P95 %2 px，最低网格覆盖 %3%")
                     .arg(worker->averageAlignmentRms(), 0, 'f', 2)
@@ -1868,7 +1851,7 @@ void MainWindow::onProcessClicked() {
                     .arg(worker->minimumPhotometricGain(), 0, 'f', 3)
                     .arg(worker->maximumPhotometricGain(), 0, 'f', 3);
             }
-            if (m_scene == ProcessingScene::SkyGround) {
+            if (scene == ProcessingScene::SkyGround) {
                 reportLines << QCoreApplication::translate("Nebulens",
                     "天地蒙版：天空占比 %1%，来源 %2")
                     .arg(worker->skyGroundSkyFraction() * 100.0, 0, 'f', 1)
@@ -1887,9 +1870,9 @@ void MainWindow::onProcessClicked() {
                 FrameQualityEvaluator::medianValidEllipticity(
                     worker->frameQualityMetrics());
             const bool elongatedStars =
-                m_scene != ProcessingScene::SingleFrame &&
-                m_scene != ProcessingScene::Timelapse &&
-                m_scene != ProcessingScene::StarTrail &&
+                scene != ProcessingScene::SingleFrame &&
+                scene != ProcessingScene::Timelapse &&
+                scene != ProcessingScene::StarTrail &&
                 medianEllipticity >= 0.22;
             setWorkflowStage(3,
                 (QCoreApplication::translate("Nebulens", "处理完成 · %1 帧 · %2×%3")
@@ -1898,7 +1881,7 @@ void MainWindow::onProcessClicked() {
                       ? QCoreApplication::translate("Nebulens", " · 星点偏长，请检查曝光拖线/像差")
                       : QString())),
                 true);
-            QString methodName = m_paramsPanel->stackMethod();
+            QString methodName = stackMethod;
             if (methodName == QStringLiteral("median")) {
                 methodName = QStringLiteral("Median");
             } else if (methodName == QStringLiteral("average")) {
@@ -1913,16 +1896,16 @@ void MainWindow::onProcessClicked() {
                     .arg(m_cachedWidth).arg(m_cachedHeight)
                     .arg(frameCount).arg(methodName));
             statusBar()->showMessage(
-                m_scene == ProcessingScene::SingleFrame
+                scene == ProcessingScene::SingleFrame
                     ? QCoreApplication::translate("Nebulens", "单张精修完成 — %1×%2 | %3")
                           .arg(m_cachedWidth).arg(m_cachedHeight)
                           .arg(referenceName)
-                    : m_scene == ProcessingScene::Timelapse
+                    : scene == ProcessingScene::Timelapse
                         ? QCoreApplication::translate("Nebulens",
                               "延时降噪完成 — 已输出 %1 张 · %2×%3 | %4")
                               .arg(frameCount).arg(m_cachedWidth).arg(m_cachedHeight)
                               .arg(worker->outputFile())
-                        : m_scene == ProcessingScene::StarTrail
+                        : scene == ProcessingScene::StarTrail
                             ? QCoreApplication::translate("Nebulens",
                                   "星轨合成完成 — %1×%2 · %3 帧 | %4")
                                   .arg(m_cachedWidth).arg(m_cachedHeight)
@@ -1950,8 +1933,7 @@ void MainWindow::onProcessClicked() {
                                  .absolutePath()),
                     7000);
             }
-            if (m_printOrder->showingDetailPage() &&
-                m_scene == ProcessingScene::DeepSky &&
+            if (scene == ProcessingScene::DeepSky &&
                 !calibrationWarnings.isEmpty()) {
                 auto* advice = new QMessageBox(
                     QMessageBox::Information,
@@ -1967,18 +1949,15 @@ void MainWindow::onProcessClicked() {
             }
         } else {
             restoreLastValidResultAfterFailedRun();
-            setTaskFeedback(false, -1, worker->errorString());
-            if (m_printOrder->showingDetailPage())
-                failureDialog = worker->errorString();
-            setWorkflowStage(1, QCoreApplication::translate("Nebulens", "处理失败，请检查素材或参数"));
+            failure = worker->errorString();
             statusBar()->showMessage(QCoreApplication::translate(
                 "Nebulens", "处理失败"), 3000);
         }
-        worker->deleteLater();
         m_worker = nullptr;
-        unlockDeliveryTask();
-        if (!failureDialog.isEmpty()) {
-            QMessageBox::warning(this, QCoreApplication::translate("Nebulens", "处理失败"), failureDialog);
+        worker->deleteLater();
+        unlockTask();
+        if (!failure.isEmpty()) {
+            QMessageBox::warning(this, QCoreApplication::translate("Nebulens", "处理失败"), failure);
         }
     });
     worker->start();
@@ -1987,6 +1966,12 @@ void MainWindow::onProcessClicked() {
 void MainWindow::onExportClicked() {
     if (processingActive()) {
         statusBar()->showMessage(QCoreApplication::translate("Nebulens", "处理完成后再导出"), 3000);
+        return;
+    }
+    if (m_scene == ProcessingScene::Timelapse) {
+        QMessageBox::information(
+            this, QCoreApplication::translate("Nebulens", "延时图片序列"),
+            QCoreApplication::translate("Nebulens", "处理完成时已经逐张输出整个序列，无需再次导出。"));
         return;
     }
     if (m_previewPanel->isShowingHistoryResult()) {
@@ -2009,10 +1994,6 @@ void MainWindow::onExportClicked() {
             QCoreApplication::translate("Nebulens", "处理参数已经改变。请重新处理后再导出，避免把旧结果误认为当前参数的结果。"));
         return;
     }
-    if (m_scene == ProcessingScene::Timelapse) {
-        if (!m_deliveryPath.isEmpty()) revealDelivery(m_deliveryPath);
-        return;
-    }
 
     QString outPath = m_paramsPanel->outputPath();
     if (outPath.isEmpty()) outPath = QDir::homePath() + "/Nebulens/Output";
@@ -2032,56 +2013,51 @@ void MainWindow::onExportClicked() {
                 ? "_star_trail_export" : "_stacked_export") + ext;
     QString fullPath = outPath + "/" + fileName;
 
-    const DeliverySnapshot snapshot{m_orderGeneration, m_lastProcessedSignature};
+    const QString processingSignature = m_lastProcessedSignature;
     auto image = std::make_shared<std::vector<uint16_t>>(
         std::move(m_cachedStackedData));
     auto* worker = new ExportWorker(
         image, m_cachedWidth, m_cachedHeight, fullPath, fmt, this);
     m_exportWorker = worker;
-    clearDeliveryReceipt();
-    setTaskFeedback(true, -1, QCoreApplication::translate("Nebulens", "正在导出 %1...").arg(fileName));
-    refreshExportAction();
     m_projectPanel->setEditingEnabled(false);
     m_paramsPanel->setEnabled(false);
     m_toolbar->setProcessing(true);
+    refreshTaskActions();
     m_inlineProgress->setRange(0, 100);
     m_taskStatusBar->setProgressVisible(false);
     statusBar()->showMessage(QCoreApplication::translate("Nebulens", "正在导出 %1...").arg(fileName));
 
     connect(worker, &ExportWorker::finished, this,
-            [this, worker, image, snapshot]() {
+            [this, worker, image, processingSignature]() {
                 if (m_exportWorker != worker) {
                     worker->deleteLater();
                     return;
                 }
-                QString failureDialog;
-                if (!matchesDeliverySnapshot(snapshot)) {
-                    finishStaleDelivery(worker->succeeded() ? worker->outputPath() : QString());
+                const QString savedPath = worker->succeeded() ? worker->outputPath() : QString();
+                QString success;
+                QString failure;
+                if (processingSignature != currentProcessingSignature()) {
+                    finishStaleDelivery(savedPath);
                 } else {
                     m_cachedStackedData = std::move(*image);
-                    if (worker->succeeded()) {
-                        // 这里只重新编码成片；用片明细来自产生这些像素的正式任务。
-                        publishDeliveryReceipt(worker->outputPath());
-                        setTaskFeedback(false, 100, {});
+                    if (!savedPath.isEmpty()) {
                         m_paramsPanel->refreshRecentResults();
-                        statusBar()->showMessage(QCoreApplication::translate("Nebulens",
-                            "已导出到：%1").arg(m_deliveryPath), 5000);
+                        success = QCoreApplication::translate("Nebulens", "已导出到：%1").arg(savedPath);
+                        statusBar()->showMessage(success, 5000);
                     } else if (worker->wasCancelled()) {
-                        const QString cancelled = QCoreApplication::translate("Nebulens", "导出已取消");
-                        setTaskFeedback(false, -1, cancelled);
-                        statusBar()->showMessage(cancelled, 3000);
+                        statusBar()->showMessage(QCoreApplication::translate("Nebulens", "导出已取消"), 3000);
                     } else {
-                        failureDialog = QCoreApplication::translate("Nebulens", "无法写入文件，请检查输出目录权限");
-                        setTaskFeedback(false, -1, failureDialog);
+                        failure = QCoreApplication::translate("Nebulens", "无法写入文件，请检查输出目录权限");
+                        statusBar()->showMessage(failure, 5000);
                     }
                 }
                 m_exportWorker = nullptr;
                 worker->deleteLater();
-                unlockDeliveryTask();
-                if (!failureDialog.isEmpty()) {
-                    QMessageBox::warning(
-                        this, QCoreApplication::translate("Nebulens", "导出失败"),
-                        failureDialog);
+                unlockTask();
+                if (!success.isEmpty()) {
+                    QMessageBox::information(this, QCoreApplication::translate("Nebulens", "导出成功"), success);
+                } else if (!failure.isEmpty()) {
+                    QMessageBox::warning(this, QCoreApplication::translate("Nebulens", "导出失败"), failure);
                 }
             });
     worker->start();
@@ -2091,9 +2067,7 @@ void MainWindow::onSettingsClicked() {
     auto* dialog = new QDialog(this);
     dialog->setWindowTitle(
         QCoreApplication::translate("Nebulens", "设置"));
-    dialog->setObjectName(QStringLiteral("paperPreferences"));
-    dialog->setWindowModality(Qt::WindowModal);
-    dialog->resize(520, 252);
+    dialog->setFixedSize(520, 252);
 
     auto* layout = new QVBoxLayout(dialog);
     layout->setSpacing(16);
@@ -2107,15 +2081,11 @@ void MainWindow::onSettingsClicked() {
 
     QSettings settings("StarProcessor", "App");
     const QString currentLanguage = AppLocalization::preferredLanguage();
-    auto* fields = new QGridLayout();
-    fields->setHorizontalSpacing(12);
-    fields->setVerticalSpacing(8);
-    fields->setColumnStretch(1, 1);
-    layout->addLayout(fields);
+    auto* languageRow = new QHBoxLayout();
     auto* languageLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "界面语言:"), dialog);
+    languageLabel->setFixedWidth(82);
     auto* languageCombo = new QComboBox(dialog);
-    languageLabel->setBuddy(languageCombo);
     languageCombo->addItem(
         QCoreApplication::translate("Nebulens", "简体中文"),
         QString::fromLatin1(AppLocalization::kSimplifiedChinese));
@@ -2124,8 +2094,9 @@ void MainWindow::onSettingsClicked() {
         QString::fromLatin1(AppLocalization::kEnglish));
     const int languageIndex = languageCombo->findData(currentLanguage);
     languageCombo->setCurrentIndex(std::max(0, languageIndex));
-    fields->addWidget(languageLabel, 0, 0);
-    fields->addWidget(languageCombo, 0, 1, 1, 2);
+    languageRow->addWidget(languageLabel);
+    languageRow->addWidget(languageCombo, 1);
+    layout->addLayout(languageRow);
 
     auto* languageNote = new QLabel(
         QCoreApplication::translate(
@@ -2133,17 +2104,17 @@ void MainWindow::onSettingsClicked() {
     languageNote->setProperty(
         StyleTokens::Properties::kTextRole,
         StyleTokens::Properties::kCaption);
-    languageNote->setWordWrap(true);
-    fields->addWidget(languageNote, 1, 1, 1, 2);
+    layout->addWidget(languageNote);
 
     // 输出目录
+    auto* outDirRow = new QHBoxLayout();
     auto* outDirLabel = new QLabel(
         QCoreApplication::translate("Nebulens", "输出目录:"), dialog);
+    outDirLabel->setFixedWidth(82);
     QString defaultOutDir = settings.value(
         "outputPath", QDir::homePath() + "/Nebulens/Output").toString();
     auto* outDirEdit = new QLineEdit(defaultOutDir, dialog);
     outDirEdit->setReadOnly(true);
-    outDirLabel->setBuddy(outDirEdit);
     auto* outDirBtn = new QPushButton(dialog);
     outDirBtn->setIcon(
         UiAssets::icon(
@@ -2151,7 +2122,6 @@ void MainWindow::onSettingsClicked() {
             StyleTokens::Colors::fromHex(
                 StyleTokens::Colors::kTextSecondary)));
     outDirBtn->setToolTip(QCoreApplication::translate("Nebulens", "选择输出目录"));
-    outDirBtn->setAccessibleName(outDirBtn->toolTip());
     outDirBtn->setFixedSize(28, 28);
     outDirBtn->setProperty(
         StyleTokens::Properties::kVariant,
@@ -2163,9 +2133,10 @@ void MainWindow::onSettingsClicked() {
             outDirEdit->text());
         if (!dir.isEmpty()) outDirEdit->setText(dir);
     });
-    fields->addWidget(outDirLabel, 2, 0);
-    fields->addWidget(outDirEdit, 2, 1);
-    fields->addWidget(outDirBtn, 2, 2);
+    outDirRow->addWidget(outDirLabel);
+    outDirRow->addWidget(outDirEdit, 1);
+    outDirRow->addWidget(outDirBtn);
+    layout->addLayout(outDirRow);
 
     layout->addStretch();
 
@@ -2257,13 +2228,13 @@ void MainWindow::showShortcutsDialog() {
 
 void MainWindow::loadRecentResultPreview(const QString& path) {
     if (path.isEmpty() || !QFileInfo::exists(path)) return;
-    if (m_historyPreviewWorker && m_historyPreviewWorker->isRunning()) {
+    if (m_historyPreviewWorker) {
         statusBar()->showMessage(
             QCoreApplication::translate("Nebulens", "正在载入另一张历史结果，请稍候"), 3000);
         return;
     }
     auto* worker = new HistoryPreviewWorker(path, this);
-    const auto generation = m_orderGeneration;
+    const uint64_t generation = m_projectGeneration;
     m_historyPreviewWorker = worker;
     statusBar()->showMessage(
         QCoreApplication::translate("Nebulens", "正在载入历史结果：%1")
@@ -2271,7 +2242,7 @@ void MainWindow::loadRecentResultPreview(const QString& path) {
     connect(worker, &HistoryPreviewWorker::loaded, this,
             [this, worker, generation](const QString& loadedPath,
                            const QImage& preview) {
-                if (m_historyPreviewWorker != worker || generation != m_orderGeneration) return;
+                if (m_historyPreviewWorker != worker || generation != m_projectGeneration) return;
                 m_previewPanel->loadImage(
                     preview, QStringLiteral("history:") + loadedPath);
                 m_previewPanel->setResultAvailable(
@@ -2286,7 +2257,7 @@ void MainWindow::loadRecentResultPreview(const QString& path) {
     connect(worker, &HistoryPreviewWorker::failed, this,
             [this, worker, generation](const QString& failedPath,
                            const QString& reason) {
-                if (m_historyPreviewWorker != worker || generation != m_orderGeneration) return;
+                if (m_historyPreviewWorker != worker || generation != m_projectGeneration) return;
                 statusBar()->showMessage(
                     QCoreApplication::translate("Nebulens", "历史结果载入失败：%1 · %2")
                         .arg(QFileInfo(failedPath).fileName(), reason),
