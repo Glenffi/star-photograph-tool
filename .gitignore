@@ -6,6 +6,18 @@
 /dist/
 /.vs/
 /.idea/
+CMakeUserPresets.json
+CMakeCache.txt
+CMakeFiles/
+CTestTestfile.cmake
+cmake_install.cmake
+DartConfiguration.tcl
+/Testing/
+compile_commands.json
+build.ninja
+.ninja_deps
+.ninja_log
+*_autogen/
 
 # Qt 生成的文件
 *.moc
@@ -20,6 +32,7 @@ ui_*.h
 # 编译产物
 *.o
 *.obj
+*.a
 *.so
 *.dll
 *.dylib
@@ -28,6 +41,9 @@ ui_*.h
 *.dmg
 *.dmg.sha256
 *.ipa
+*.xcarchive/
+/StarProcessor*.zip
+/Nebulens*.zip
 
 # macOS
 .DS_Store
@@ -36,7 +52,9 @@ ui_*.h
 # Windows
 *.pdb
 *.ilk
-*.manifest
+*.exe.manifest
+*.dll.manifest
+*.intermediate.manifest
 
 # IDE
 .vscode/
@@ -47,3 +65,38 @@ ui_*.h
 # 依赖管理
 /vcpkg_installed/
 /conan/
+
+# 本机调试、回归输出和摄影师的素材，不包含随程序发布的正式图片和测试代码。
+/.nebulens-*-verify/
+/star-raw*/
+/star-photograph-tool-samples/
+/star-photograph-tool-review/
+/Nebulens-本地示例/
+/[Oo]utput/
+/sample-regression-output/
+pipeline-report.json
+*.nebprint
+*.spmaster
+*.[aA][rR][wW]
+*.[cC][rR][23]
+*.[dD][nN][gG]
+*.[nN][eE][fF]
+*.[oO][rR][fF]
+*.[pP][eE][fF]
+*.[rR][aA][fF]
+*.[rR][aA][wW]
+
+# 上架用的单张截图仍在版本库；拼接预览和本机签名资料不提交。
+/appstore-materials/preview-contact-sheet.png
+/Config/ExportOptions-AppStore.plist
+*.p8
+*.p12
+*.pfx
+*.provisionprofile
+*.mobileprovision
+
+# Python 测试工具的本机环境
+__pycache__/
+*.py[cod]
+.pytest_cache/
+/.venv/
