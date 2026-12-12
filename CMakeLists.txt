@@ -126,6 +126,8 @@ set(CORE_SOURCES
 
 set(APP_SOURCES
     src/app/MainWindow.cpp
+    src/app/ProcessingReport.cpp
+    src/app/JobConfiguration.cpp
     src/i18n/AppLocalization.cpp
     src/core/ThumbnailGenerator.cpp
     src/ui/ProjectPanel.cpp

@@ -1,3 +1,4 @@
+#include "IsolatedSettings.h"
 #include "ui/ParamsPanel.h"
 #include "ui/StyleTokens.h"
 
@@ -227,6 +228,18 @@ void checkCalibrationAndProjectClear(ParamsPanel& panel, const QTemporaryDir& di
           "The calibration shortcut should reopen the configured section");
 
     panel.showWorkflowStage(WorkflowStage::Stacking);
+    check(!panel.skyGroundSeparationEnabled() && !control<QComboBox>(panel, "skyGroundModeCombo")->isVisible(),
+          "Deep Sky cannot offer a mask that the calibration pipeline would ignore");
+    auto* method = control<QComboBox>(panel, "stackAlgorithm");
+    auto* kappa = control<QSlider>(panel, "stackKappa");
+    check(method->currentText() == "Winsorized" && kappa->isEnabled(),
+          "Winsorization requires an editable MAD threshold");
+    pressKey(method, Qt::Key_Home);
+    check(!kappa->isEnabled(), "Median has no kappa threshold");
+    pressKey(method, Qt::Key_End);
+    check(kappa->isEnabled(), "Changing back to Winsorized must enable kappa");
+    panel.applySceneProfile(ProcessingScene::Nightscape, false);
+    panel.showWorkflowStage(WorkflowStage::Stacking);
     control<QComboBox>(panel, "skyGroundModeCombo")->setCurrentIndex(1);
     chooseFiles(control<QPushButton>(panel, "importMaskButton"),
                 {fixtureFile(directory, QStringLiteral("project-mask.png"))});
@@ -254,8 +267,11 @@ void checkCalibrationAndProjectClear(ParamsPanel& panel, const QTemporaryDir& di
     const auto referenceConnection = QObject::connect(
         &panel, &ParamsPanel::referenceChoiceChanged, &panel, [&] { ++referenceChanges; });
     panel.clearProjectSources();
+    check(changes == 1 && referenceChanges == 0 && panel.skyGroundSeparationEnabled(),
+          "Clear should publish a single change and preserve the enabled separation option");
+    panel.applySceneProfile(ProcessingScene::DeepSky, false);
     panel.showCalibrationSettings();
-    check(changes == 1 && referenceChanges == 0 && status->text() == initialStatus &&
+    check(changes == 2 && referenceChanges == 0 && status->text() == initialStatus &&
               !panel.deepSkyCalibrationInputsComplete() &&
               !saveMasters->isChecked() && !saveMasters->isVisible() &&
               !darkClear->isEnabled(),
@@ -269,7 +285,7 @@ void checkCalibrationAndProjectClear(ParamsPanel& panel, const QTemporaryDir& di
               !panel.hasModifiedCameraGrayPoint() && panel.selectedReferenceFrame().isEmpty() &&
               control<QComboBox>(panel, "referenceFrameCombo")->count() == 1,
           "Project clear must remove the project's mask, gray point, and reference choices");
-    check(panel.skyGroundSeparationEnabled() && panel.modifiedCameraColorEnabled() &&
+    check(!panel.skyGroundSeparationEnabled() && panel.modifiedCameraColorEnabled() &&
               panel.noiseReductionStrength() == 47 &&
               panel.basicAdjustmentOptions().exposureTenths == 13 &&
               panel.outputFormat() == QStringLiteral("png8") && panel.outputPath() == output,
@@ -284,7 +300,10 @@ void checkCalibrationAndProjectClear(ParamsPanel& panel, const QTemporaryDir& di
     panel.setSelectedReferenceFrame(light);
     panel.showWorkflowStage(WorkflowStage::Adjustment);
     control<QPushButton>(panel, "restoreDefaultsButton")->click();
-    check(panel.selectedReferenceFrame() == light && changes == 3 && referenceChanges == 0,
+    check(panel.darkFramePaths() == darks && panel.outputFormat() == QStringLiteral("png8") &&
+              panel.outputPath() == output && panel.basicAdjustmentOptions().isNeutral(),
+          "Resetting adjustments must preserve calibration selections and delivery settings");
+    check(panel.selectedReferenceFrame() == light && changes == 4 && referenceChanges == 0,
           "Resetting parameter defaults must not leave the project with a different reference");
     QObject::disconnect(paramsConnection);
     QObject::disconnect(referenceConnection);
@@ -292,19 +311,19 @@ void checkCalibrationAndProjectClear(ParamsPanel& panel, const QTemporaryDir& di
 
 } // namespace
 
-int main(int argc, char* argv[]) {
+int main(int argc, char* argv[]) try {
     QApplication app(argc, argv);
     QLocale::setDefault(QLocale(QLocale::English));
     app.setStyleSheet(StyleTokens::appStyleSheet());
     QTemporaryDir settingsDirectory;
     check(settingsDirectory.isValid(),
           "Temporary settings directory should be available");
-    QSettings::setDefaultFormat(QSettings::IniFormat);
-    QSettings::setPath(QSettings::IniFormat, QSettings::UserScope,
-                       settingsDirectory.path());
+    // Release the temporary settings even when a widget assertion calls std::exit.
+    static const test::IsolatedSettings isolatedSettings;
 
     {
         QSettings settings("StarProcessor", "App");
+        isolatedSettings.verify(settings);
         settings.clear();
         settings.setValue("stackMethod", 3);
         settings.setValue("noiseReductionEnabled", true);
@@ -316,6 +335,7 @@ int main(int argc, char* argv[]) {
         settings.setValue("outputPath",
                           QDir::homePath() + "/StarProcessor/Output");
         settings.sync();
+        check(settings.status() == QSettings::NoError, "Cannot write isolated preferences");
     }
 
     ParamsPanel panel;
@@ -391,9 +411,11 @@ int main(int argc, char* argv[]) {
     checkCalibrationAndProjectClear(panel, settingsDirectory);
     {
         QSettings settings("StarProcessor", "App");
+        isolatedSettings.verify(settings);
         settings.setValue("outputPath",
                           QDir::homePath() + QString::fromUtf8("/星炼/Output"));
         settings.sync();
+        check(settings.status() == QSettings::NoError, "Cannot write isolated preferences");
     }
     ParamsPanel previousBrandPanel;
     check(previousBrandPanel.outputPath() ==
@@ -402,4 +424,7 @@ int main(int argc, char* argv[]) {
 
     std::cout << "Params panel tests passed\n";
     return 0;
+} catch (const std::exception& error) {
+    std::cerr << "FAIL: " << error.what() << '\n';
+    return 1;
 }

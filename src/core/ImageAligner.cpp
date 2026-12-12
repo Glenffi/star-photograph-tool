@@ -1277,9 +1277,9 @@ bool ImageAligner::applyTransform(const std::vector<uint16_t>& src, int w, int h
     return true;
 }
 
-bool ImageAligner::applyTransformRgb(const std::vector<uint16_t>& src, int w, int h,
-                                     const AlignmentTransform& t,
-                                     std::vector<uint16_t>& dst) {
+static bool prepareRgbResampling(size_t valueCount, int w, int h,
+                                 const AlignmentTransform& transform,
+                                 AlignmentTransform& inverse) {
     if (w <= 1 || h <= 1 ||
         static_cast<size_t>(w) > std::numeric_limits<size_t>::max() /
                                      static_cast<size_t>(h)) {
@@ -1287,14 +1287,25 @@ bool ImageAligner::applyTransformRgb(const std::vector<uint16_t>& src, int w, in
     }
     const size_t pixelCount = static_cast<size_t>(w) * static_cast<size_t>(h);
     if (pixelCount > std::numeric_limits<size_t>::max() / 3 ||
-        src.size() != pixelCount * 3) {
+        valueCount != pixelCount * 3) {
         return false;
     }
+    return invertTransform(transform, inverse);
+}
 
+bool ImageAligner::canApplyTransformRgb(size_t valueCount, int width, int height,
+                                        const AlignmentTransform& transform) const {
     AlignmentTransform inverse;
-    if (!invertTransform(t, inverse)) return false;
+    return prepareRgbResampling(valueCount, width, height, transform, inverse);
+}
 
-    dst.resize(pixelCount * 3);
+bool ImageAligner::applyTransformRgb(const std::vector<uint16_t>& src, int w, int h,
+                                     const AlignmentTransform& t,
+                                     std::vector<uint16_t>& dst) {
+    AlignmentTransform inverse;
+    if (!prepareRgbResampling(src.size(), w, h, t, inverse)) return false;
+
+    dst.resize(src.size());
     for (int y = 0; y < h; ++y) {
         for (int x = 0; x < w; ++x) {
             double sx = 0.0;

@@ -1,9 +1,9 @@
 #include "PreviewPanel.h"
 #include "StyleTokens.h"
 #include "UiAssets.h"
-#include "../core/PreviewToneMapper.h"
 #include "../core/RawImageLoader.h"
 #include "../core/SkyGroundMask.h"
+#include <QColorSpace>
 #include <QCoreApplication>
 #include <QScrollArea>
 #include <QFrame>
@@ -22,11 +22,14 @@
 #include <QFileInfo>
 #include <QDebug>
 #include <QPainter>
+#include <QPaintEvent>
 #include <QTimer>
 #include <QVariantAnimation>
 #include <QSignalBlocker>
 #include <QKeyEvent>
 #include <QStyle>
+#include <QStylePainter>
+#include <QtMath>
 #include <algorithm>
 #include <cmath>
 
@@ -39,8 +42,26 @@ class PreviewScrollArea final : public QScrollArea {
 public:
     using QScrollArea::QScrollArea;
 
-    void setToolsInset(int top) {
-        if (viewportMargins().top() != top) setViewportMargins(0, top, 0, 0);
+    bool setCanvasInsets(int top, int bottom) {
+        const QMargins margins(0, top, 0, bottom);
+        if (viewportMargins() == margins) return false;
+        setViewportMargins(margins);
+        return true;
+    }
+};
+
+class PreviewFileNameLabel final : public QLabel {
+public:
+    using QLabel::QLabel;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QStylePainter painter(this);
+        const QRect bounds = contentsRect();
+        painter.drawItemText(bounds, Qt::AlignLeading | Qt::AlignVCenter,
+            palette(), isEnabled(),
+            fontMetrics().elidedText(text(), Qt::ElideLeft, bounds.width()),
+            QPalette::WindowText);
     }
 };
 
@@ -56,7 +77,39 @@ void setButtonVariant(QPushButton* button, const char* variant) {
     button->style()->polish(button);
 }
 
+QImage srgbImage(const PreviewImage8& preview) {
+    if (preview.rgb.empty()) return {};
+    const QImage borrowed(preview.rgb.data(), preview.width, preview.height,
+                          preview.width * 3, QImage::Format_RGB888);
+    QImage image = borrowed.copy();
+    image.setColorSpace(QColorSpace::SRgb);
+    return image;
+}
+
+QPointF devicePixelOrigin(QPointF position) {
+    return QPointF(std::floor(position.x() + 0.5), std::floor(position.y() + 0.5));
+}
+
 } // namespace
+
+class PreviewPanel::ImageLabel final : public QLabel {
+public:
+    ImageLabel(PreviewPanel* panel, QWidget* parent)
+        : QLabel(parent), m_panel(panel) {}
+
+protected:
+    void paintEvent(QPaintEvent* event) override {
+        if (!m_panel->inspectingOriginalPixels()) {
+            QLabel::paintEvent(event);
+            return;
+        }
+        QPainter painter(this);
+        m_panel->paintOriginalPixels(painter, event->rect());
+    }
+
+private:
+    PreviewPanel* m_panel;
+};
 
 PreviewPanel::PreviewPanel(QWidget* parent)
     : QWidget(parent)
@@ -111,8 +164,10 @@ void PreviewPanel::setupUI() {
     m_resultSummaryTimer = new QTimer(this);
     m_resultSummaryTimer->setSingleShot(true);
     m_resultSummaryTimer->setInterval(3500);
-    connect(m_resultSummaryTimer, &QTimer::timeout,
-            m_resultSummary, &QWidget::hide);
+    connect(m_resultSummaryTimer, &QTimer::timeout, this, [this]() {
+        m_resultSummary->hide();
+        positionCanvasOverlays();
+    });
     m_topBar->raise();
     m_maskEditControls->raise();
     m_bottomBar->raise();
@@ -126,9 +181,19 @@ void PreviewPanel::setupTopBar() {
     m_topBar->setAttribute(Qt::WA_StyledBackground);
     m_topBar->setVisible(false);
 
-    auto* layout = new QHBoxLayout(m_topBar);
-    layout->setContentsMargins(4, 2, 4, 2);
-    layout->setSpacing(4);
+    auto* toolsLayout = new QHBoxLayout(m_topBar);
+    toolsLayout->setContentsMargins(4, 2, 4, 2);
+    toolsLayout->setSpacing(4);
+    m_zoomTools = new QWidget(m_topBar);
+    m_inspectionTools = new QWidget(m_topBar);
+    auto* zoomLayout = new QHBoxLayout(m_zoomTools);
+    auto* inspectionLayout = new QHBoxLayout(m_inspectionTools);
+    for (auto* group : {zoomLayout, inspectionLayout}) {
+        group->setContentsMargins(0, 0, 0, 0);
+        group->setSpacing(4);
+    }
+    toolsLayout->addWidget(m_zoomTools, 0, Qt::AlignHCenter);
+    toolsLayout->addWidget(m_inspectionTools, 0, Qt::AlignHCenter);
 
     auto createToolBtn = [](QWidget* parent, const QString& text,
                             const QString& tooltip) -> QPushButton* {
@@ -153,7 +218,7 @@ void PreviewPanel::setupTopBar() {
     m_resultBtn->setVisible(false);
     connect(m_resultBtn, &QPushButton::clicked,
             this, &PreviewPanel::resultRequested);
-    layout->addWidget(m_resultBtn);
+    zoomLayout->addWidget(m_resultBtn);
 
     m_resultStateLabel = new QLabel(m_canvasHost);
     m_resultStateLabel->setObjectName(QStringLiteral("previewResultState"));
@@ -175,12 +240,14 @@ void PreviewPanel::setupTopBar() {
         UiAssets::Glyph::Fit,
         tokenColor(StyleTokens::Colors::kTextSecondary)));
     connect(m_fitBtn, &QPushButton::clicked, this, &PreviewPanel::onFitView);
-    layout->addWidget(m_fitBtn);
+    zoomLayout->addWidget(m_fitBtn);
 
     m_zoom100Btn = createToolBtn(m_topBar, "100%",
-                                 QCoreApplication::translate("Nebulens", "显示实际像素 (1)"));
+                                 QCoreApplication::translate("Nebulens", "预览 100% (1)"));
+    m_zoom100Btn->setObjectName("previewZoom100");
+    m_zoom100Btn->setCheckable(true);
     connect(m_zoom100Btn, &QPushButton::clicked, this, &PreviewPanel::onZoom100);
-    layout->addWidget(m_zoom100Btn);
+    zoomLayout->addWidget(m_zoom100Btn);
 
     m_zoomOutBtn = createToolBtn(m_topBar, QString(), QCoreApplication::translate("Nebulens", "缩小 (-)"));
     m_zoomOutBtn->setProperty(StyleTokens::Properties::kVariant,
@@ -189,23 +256,24 @@ void PreviewPanel::setupTopBar() {
         UiAssets::Glyph::ZoomOut,
         tokenColor(StyleTokens::Colors::kTextSecondary)));
     connect(m_zoomOutBtn, &QPushButton::clicked, this, &PreviewPanel::onZoomOut);
-    layout->addWidget(m_zoomOutBtn);
+    zoomLayout->addWidget(m_zoomOutBtn);
 
     m_zoomInBtn = createToolBtn(m_topBar, QString(), QCoreApplication::translate("Nebulens", "放大 (+)"));
+    m_zoomInBtn->setObjectName("previewZoomIn");
     m_zoomInBtn->setProperty(StyleTokens::Properties::kVariant,
                              StyleTokens::Properties::kIcon);
     m_zoomInBtn->setIcon(UiAssets::icon(
         UiAssets::Glyph::ZoomIn,
         tokenColor(StyleTokens::Colors::kTextSecondary)));
     connect(m_zoomInBtn, &QPushButton::clicked, this, &PreviewPanel::onZoomIn);
-    layout->addWidget(m_zoomInBtn);
+    zoomLayout->addWidget(m_zoomInBtn);
 
     m_zoomLabel = new QLabel("100%", m_topBar);
     m_zoomLabel->setProperty(StyleTokens::Properties::kTextRole,
                              StyleTokens::Properties::kMono);
     m_zoomLabel->setMinimumWidth(42);
     m_zoomLabel->setAlignment(Qt::AlignCenter);
-    layout->addWidget(m_zoomLabel);
+    zoomLayout->addWidget(m_zoomLabel);
 
     // 蒙版编辑工具在主浮层下独立排列，避免窄画布时挤压缩放控件。
     m_maskEditControls = new QWidget(m_canvasHost);
@@ -299,6 +367,9 @@ void PreviewPanel::setupTopBar() {
     m_beforeBtn = new QPushButton(QCoreApplication::translate("Nebulens", "处理前"), m_compareControl);
     m_afterBtn = new QPushButton(QCoreApplication::translate("Nebulens", "处理后"), m_compareControl);
     m_splitBtn = new QPushButton(QCoreApplication::translate("Nebulens", "分屏"), m_compareControl);
+    m_beforeBtn->setObjectName("previewBefore");
+    m_afterBtn->setObjectName("previewAfter");
+    m_splitBtn->setObjectName("previewSplit");
     for (QPushButton* button : {m_beforeBtn, m_afterBtn, m_splitBtn}) {
         button->setCheckable(true);
         button->setFocusPolicy(Qt::StrongFocus);
@@ -315,7 +386,7 @@ void PreviewPanel::setupTopBar() {
     connect(m_viewModeGroup, QOverload<int>::of(&QButtonGroup::idClicked),
             this, &PreviewPanel::onViewModeChanged);
     m_compareControl->setVisible(false);
-    layout->addWidget(m_compareControl);
+    inspectionLayout->addWidget(m_compareControl);
 
     m_maskOverlayBtn = createToolBtn(m_topBar, QCoreApplication::translate("Nebulens", "蒙版"),
                                      QCoreApplication::translate("Nebulens", "显示或隐藏蒙版叠加 (M)"));
@@ -323,7 +394,7 @@ void PreviewPanel::setupTopBar() {
     m_maskOverlayBtn->setVisible(false);
     connect(m_maskOverlayBtn, &QPushButton::clicked,
             this, &PreviewPanel::onToggleMaskOverlay);
-    layout->addWidget(m_maskOverlayBtn);
+    inspectionLayout->addWidget(m_maskOverlayBtn);
 
     m_infoBtn = createToolBtn(m_topBar, QString(),
                               QCoreApplication::translate("Nebulens", "灰点吸管 (G)"));
@@ -336,7 +407,17 @@ void PreviewPanel::setupTopBar() {
     m_infoBtn->setChecked(false);
     connect(m_infoBtn, &QPushButton::clicked,
             this, &PreviewPanel::onTogglePointSelection);
-    layout->addWidget(m_infoBtn);
+    inspectionLayout->addWidget(m_infoBtn);
+
+    m_scientificStretchBtn = createToolBtn(
+        m_topBar, QCoreApplication::translate("Nebulens", "科学拉伸"),
+        QCoreApplication::translate("Nebulens", "自动拉伸处理后图像，仅影响当前显示"));
+    m_scientificStretchBtn->setObjectName("previewScientificStretch");
+    m_scientificStretchBtn->setCheckable(true);
+    m_scientificStretchBtn->hide();
+    connect(m_scientificStretchBtn, &QPushButton::clicked,
+            this, &PreviewPanel::toggleScientificStretch);
+    inspectionLayout->addWidget(m_scientificStretchBtn);
 }
 
 void PreviewPanel::setupEmptyState() {
@@ -345,7 +426,8 @@ void PreviewPanel::setupEmptyState() {
     m_emptyState->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kCanvas);
     auto* emptyLayout = new QVBoxLayout(m_emptyState);
     emptyLayout->setSpacing(12);
-    emptyLayout->setAlignment(Qt::AlignCenter);
+    emptyLayout->setAlignment(Qt::AlignVCenter);
+    emptyLayout->setContentsMargins(kPreviewSideInset, 0, kPreviewSideInset, 0);
 
     m_emptyIcon = new QLabel(m_emptyState);
     m_emptyIcon->hide();
@@ -398,7 +480,7 @@ void PreviewPanel::setupImageView() {
                                         kPreviewSideInset, kPreviewVerticalInset);
     containerLayout->setAlignment(Qt::AlignCenter);
 
-    m_imageLabel = new QLabel(m_imageContainer);
+    m_imageLabel = new ImageLabel(this, m_imageContainer);
     m_imageLabel->setObjectName("previewImageLabel");
     m_imageLabel->setAlignment(Qt::AlignCenter);
     m_imageLabel->setMouseTracking(true);
@@ -408,6 +490,14 @@ void PreviewPanel::setupImageView() {
     containerLayout->addWidget(m_imageLabel, 0, Qt::AlignCenter);
 
     m_scrollArea->setWidget(m_imageContainer);
+    for (auto* bar : {m_scrollArea->horizontalScrollBar(), m_scrollArea->verticalScrollBar()}) {
+        connect(bar, &QScrollBar::actionTriggered, this, [this, bar](int) {
+            if (bar->sliderPosition() != bar->value()) m_unreachableInspectionCenter.reset();
+        });
+        connect(bar, &QScrollBar::sliderMoved, this, [this](int) {
+            m_unreachableInspectionCenter.reset();
+        });
+    }
 }
 
 void PreviewPanel::setupBottomBar() {
@@ -423,24 +513,69 @@ void PreviewPanel::setupBottomBar() {
     layout->setSpacing(12);
 
     m_bottomInfo = new QLabel(this);
+    m_bottomInfo->setObjectName("previewPixelStatus");
+    m_bottomInfo->setTextFormat(Qt::PlainText);
     m_bottomInfo->setProperty(StyleTokens::Properties::kTextRole,
                               StyleTokens::Properties::kCaption);
-    m_bottomInfo->setText(QCoreApplication::translate("Nebulens", "缩放: 100% | 就绪"));
     layout->addWidget(m_bottomInfo);
 
+    m_bottomFileName = new PreviewFileNameLabel(m_bottomBar);
+    m_bottomFileName->setSizePolicy(QSizePolicy::Ignored, QSizePolicy::Preferred);
+    m_bottomFileName->setTextFormat(Qt::PlainText);
+    m_bottomFileName->setProperty(StyleTokens::Properties::kTextRole,
+                                  StyleTokens::Properties::kCaption);
+    layout->addWidget(m_bottomFileName, 1);
+
     m_mouseInfo = new QLabel(this);
-    layout->addStretch();
     m_mouseInfo->setProperty(StyleTokens::Properties::kTextRole,
                              StyleTokens::Properties::kMono);
-    m_mouseInfo->setText(QCoreApplication::translate("Nebulens", "鼠标: — | RGB: —"));
     layout->addWidget(m_mouseInfo);
+
+    m_maskLegend = new QWidget(m_canvasHost);
+    m_maskLegend->setObjectName("previewMaskLegend");
+    m_maskLegend->setProperty(StyleTokens::Properties::kUiRole, StyleTokens::Properties::kOverlay);
+    m_maskLegend->setAttribute(Qt::WA_StyledBackground);
+    auto* legendLayout = new QHBoxLayout(m_maskLegend);
+    legendLayout->setContentsMargins(8, 3, 8, 3);
+    legendLayout->setSpacing(6);
+    const auto addLegendItem = [&](const char* color, const QString& name) {
+        auto* swatch = new QWidget(m_maskLegend);
+        swatch->setFixedSize(10, 10);
+        swatch->setStyleSheet(QStringLiteral("background: %1; border-radius: 2px;")
+                                 .arg(tokenColor(color).name()));
+        auto* text = new QLabel(name, m_maskLegend);
+        text->setProperty(StyleTokens::Properties::kTextRole,
+                          StyleTokens::Properties::kCaption);
+        legendLayout->addWidget(swatch);
+        legendLayout->addWidget(text);
+    };
+    addLegendItem(StyleTokens::Colors::kMaskSky,
+                  QCoreApplication::translate("Nebulens", "天空"));
+    legendLayout->addSpacing(4);
+    addLegendItem(StyleTokens::Colors::kMaskGround,
+                  QCoreApplication::translate("Nebulens", "地景"));
+    m_maskLegend->hide();
 }
 
 void PreviewPanel::positionCanvasOverlays() {
     if (!m_canvasHost) return;
-    constexpr int inset = StyleTokens::Spacing::kBase;
-    constexpr int gap = StyleTokens::Spacing::kMicro;
+    const bool compact = m_canvasHost->width() < 520;
+    const int inset = compact ? StyleTokens::Spacing::kMicro : StyleTokens::Spacing::kBase;
+    const int gap = compact ? 2 : StyleTokens::Spacing::kMicro;
     const int availableWidth = std::max(1, m_canvasHost->width() - 2 * inset);
+    const bool showInspectionTools = !m_compareControl->isHidden() ||
+        !m_infoBtn->isHidden() || !m_scientificStretchBtn->isHidden() ||
+        !m_maskOverlayBtn->isHidden();
+    m_inspectionTools->setVisible(showInspectionTools);
+    auto* toolsLayout = static_cast<QBoxLayout*>(m_topBar->layout());
+    toolsLayout->setSpacing(gap);
+    toolsLayout->setContentsMargins(4, compact ? 1 : 2, 4, compact ? 1 : 2);
+    const auto toolMargins = toolsLayout->contentsMargins();
+    const int singleRowWidth = m_zoomTools->sizeHint().width() +
+        m_inspectionTools->sizeHint().width() + toolsLayout->spacing() +
+        toolMargins.left() + toolMargins.right();
+    toolsLayout->setDirection(showInspectionTools && singleRowWidth > availableWidth
+        ? QBoxLayout::TopToBottom : QBoxLayout::LeftToRight);
     int top = inset;
     for (auto* widget : {m_topBar, m_maskEditControls}) {
         if (!widget || widget->isHidden()) continue;
@@ -451,19 +586,15 @@ void PreviewPanel::positionCanvasOverlays() {
         widget->raise();
         top += hint.height() + gap;
     }
-    if (m_scrollArea) {
-        // Keep the top tools outside the photo and its split-view labels.
-        static_cast<PreviewScrollArea*>(m_scrollArea)->setToolsInset(top);
-    }
-
     int bottom = m_canvasHost->height() - inset;
     if (m_bottomBar && !m_bottomBar->isHidden()) {
+        m_bottomBar->setFixedHeight(compact ? 22 : 26);
         bottom -= m_bottomBar->height();
         m_bottomBar->setGeometry(inset, bottom, availableWidth, m_bottomBar->height());
         m_bottomBar->raise();
         bottom -= gap;
     }
-    const auto placeNote = [this, availableWidth, top, &bottom](QWidget* widget) {
+    const auto placeNote = [this, availableWidth, top, gap, &bottom](QWidget* widget) {
         if (!widget || widget->isHidden()) return;
         const QSize hint = widget->sizeHint();
         int width = std::min(availableWidth, hint.width());
@@ -483,19 +614,28 @@ void PreviewPanel::positionCanvasOverlays() {
         widget->setGeometry((m_canvasHost->width() - width) / 2,
                             bottom - height, width, height);
         widget->raise();
-        bottom -= height + StyleTokens::Spacing::kMicro;
+        bottom -= height + gap;
     };
     placeNote(m_resultStateLabel);
     placeNote(m_resultSummary);
+    placeNote(m_maskLegend);
+    const QPointF center = inspectionCenter();
+    // Reserve viewport space for both rows of controls and the image status.
+    if (static_cast<PreviewScrollArea*>(m_scrollArea)->setCanvasInsets(
+            top, std::max(0, m_canvasHost->height() - bottom)) &&
+        !m_fitToView && !m_currentImage.isNull()) {
+        restoreInspectionCenter(center);
+    }
 }
 
 void PreviewPanel::showImageCanvas() {
     m_emptyState->setVisible(false);
     m_scrollArea->setVisible(true);
     m_topBar->setVisible(true);
-    if (m_infoBtn) m_infoBtn->setVisible(m_showingResult);
+    if (m_infoBtn) m_infoBtn->setVisible(m_showingResult && m_infoBtn->isEnabled());
+    updateScientificStretchButton();
     updatePreviewStateLabel();
-    m_bottomBar->setVisible(false);
+    m_bottomBar->setVisible(m_showInfo);
     positionCanvasOverlays();
 }
 
@@ -525,6 +665,7 @@ void PreviewPanel::saveCurrentViewState() {
     state.zoom = m_zoom;
     state.horizontalScroll = m_scrollArea->horizontalScrollBar()->value();
     state.verticalScroll = m_scrollArea->verticalScrollBar()->value();
+    if (!m_fitToView) state.normalizedCenter = inspectionCenter();
     state.comparisonMode = static_cast<ViewStateStore::ComparisonMode>(
         std::clamp(m_viewMode, 0, 2));
     state.splitPosition = m_splitPosition;
@@ -536,6 +677,10 @@ bool PreviewPanel::beginContentSwitch(const QString& contentKey) {
     const QString key = contentKey.trimmed();
     const bool sameContent = !key.isEmpty() && key == m_currentContentKey;
     saveCurrentViewState();
+    m_unreachableInspectionCenter.reset();
+    stopZoomAnimation();
+    clearFullResolutionSource();
+    m_resultLabel.clear();
     ++m_viewRestoreGeneration;
     m_currentContentKey = key;
     m_pendingViewState = key.isEmpty()
@@ -547,7 +692,6 @@ bool PreviewPanel::beginContentSwitch(const QString& contentKey) {
 void PreviewPanel::finishContentSwitch() {
     if (m_currentImage.isNull()) return;
     showImageCanvas();
-    updateImageDisplay();
     onFitView();
     const uint64_t generation = m_viewRestoreGeneration;
     const QString key = m_currentContentKey;
@@ -585,10 +729,15 @@ void PreviewPanel::restoreViewState(const ViewStateStore::ViewState& state) {
 
     m_fitToView = false;
     m_zoom = std::clamp(state.zoom, 0.01, maximumSafeZoom());
+    m_zoom100Btn->setChecked(qFuzzyCompare(m_zoom, 1.0));
     applyZoom();
-    if (m_imageContainer->layout()) m_imageContainer->layout()->activate();
-    m_scrollArea->horizontalScrollBar()->setValue(state.horizontalScroll);
-    m_scrollArea->verticalScrollBar()->setValue(state.verticalScroll);
+    if (state.normalizedCenter) {
+        restoreInspectionCenter(*state.normalizedCenter);
+    } else {
+        m_imageContainer->layout()->activate();
+        m_scrollArea->horizontalScrollBar()->setValue(state.horizontalScroll);
+        m_scrollArea->verticalScrollBar()->setValue(state.verticalScroll);
+    }
     updateZoomDisplay();
     emit zoomChanged(m_zoom);
 }
@@ -619,6 +768,8 @@ void PreviewPanel::updateComparisonButtons() {
 
 void PreviewPanel::setMaskOverlayVisible(bool visible) {
     m_maskOverlayVisible = visible && hasMaskData();
+    const bool legendChanged = m_maskLegend->isHidden() == m_maskOverlayVisible;
+    m_maskLegend->setVisible(m_maskOverlayVisible);
     if (m_maskOverlayBtn) {
         const QSignalBlocker blocker(m_maskOverlayBtn);
         m_maskOverlayBtn->setChecked(m_maskOverlayVisible);
@@ -627,6 +778,7 @@ void PreviewPanel::setMaskOverlayVisible(bool visible) {
             : StyleTokens::Properties::kGhost);
     }
     if (!m_currentImage.isNull()) updateImageDisplay();
+    if (legendChanged) positionCanvasOverlays();
 }
 
 QPointF PreviewPanel::viewportCenter() const {
@@ -634,52 +786,80 @@ QPointF PreviewPanel::viewportCenter() const {
     return QPointF(m_scrollArea->viewport()->rect().center());
 }
 
-void PreviewPanel::setZoomAnchored(double zoom,
-                                   const QPointF& viewportAnchor) {
-    if (m_currentImage.isNull()) return;
-    const QSize oldLabelSize = m_imageLabel->size();
-    const QPointF oldLabelPoint = m_imageLabel->mapFrom(
-        m_scrollArea->viewport(), viewportAnchor.toPoint());
-    const double normalizedX = oldLabelSize.width() > 0
-        ? oldLabelPoint.x() / oldLabelSize.width() : 0.5;
-    const double normalizedY = oldLabelSize.height() > 0
-        ? oldLabelPoint.y() / oldLabelSize.height() : 0.5;
+QPointF PreviewPanel::normalizedImagePoint(const QPointF& viewportPoint) const {
+    if (m_renderedImageSize.isEmpty()) return QPointF(0.5, 0.5);
+    const QPointF point = m_imageLabel->mapFrom(m_scrollArea->viewport(), viewportPoint);
+    return QPointF(std::clamp(point.x() / m_renderedImageSize.width(), 0.0, 1.0),
+                   std::clamp(point.y() / m_renderedImageSize.height(), 0.0, 1.0));
+}
 
-    m_fitToView = false;
-    m_zoom = std::clamp(zoom, 0.01, maximumSafeZoom());
-    applyZoom();
-    if (m_imageContainer->layout()) m_imageContainer->layout()->activate();
+QPointF PreviewPanel::inspectionCenter() const {
+    return m_unreachableInspectionCenter.value_or(normalizedImagePoint(viewportCenter()));
+}
 
-    const QPoint newTopLeft = m_imageLabel->mapTo(
-        m_scrollArea->viewport(), QPoint(0, 0));
+void PreviewPanel::restoreInspectionCenter(const QPointF& center) {
+    // Keep the source point through scrollbar layout and proxy scroll limits.
+    // Explicit pan and zoom interactions replace it with the user's new focus.
+    const QPointF target = center;
+    anchorImagePoint(target, viewportCenter());
+    m_unreachableInspectionCenter = target;
+}
+
+void PreviewPanel::anchorImagePoint(const QPointF& normalized, const QPointF& viewportPoint) {
+    // A reduced minimum size leaves the old scroll widget geometry in place
+    // until Qt processes its layout request. Settle that geometry before mapping.
+    m_imageContainer->resize(
+        m_imageContainer->minimumSize().expandedTo(m_scrollArea->viewport()->size()));
+    m_imageContainer->layout()->activate();
+    const QPoint newTopLeft = m_imageLabel->mapTo(m_scrollArea->viewport(), QPoint());
     const QPointF newPoint(
-        newTopLeft.x() + normalizedX * m_imageLabel->width(),
-        newTopLeft.y() + normalizedY * m_imageLabel->height());
-    const QPointF delta = newPoint - viewportAnchor;
+        newTopLeft.x() + normalized.x() * m_renderedImageSize.width(),
+        newTopLeft.y() + normalized.y() * m_renderedImageSize.height());
+    const QPointF delta = newPoint - viewportPoint;
     m_scrollArea->horizontalScrollBar()->setValue(
         m_scrollArea->horizontalScrollBar()->value() + qRound(delta.x()));
     m_scrollArea->verticalScrollBar()->setValue(
         m_scrollArea->verticalScrollBar()->value() + qRound(delta.y()));
+}
+
+void PreviewPanel::setZoomAnchored(double zoom,
+                                   const QPointF& viewportAnchor) {
+    if (m_currentImage.isNull()) return;
+    m_unreachableInspectionCenter.reset();
+    const QPointF normalized = normalizedImagePoint(viewportAnchor);
+    m_fitToView = false;
+    m_zoom = std::clamp(zoom, 0.01, maximumSafeZoom());
+    applyZoom();
+    anchorImagePoint(normalized, viewportAnchor);
     updateZoomDisplay();
     emit zoomChanged(m_zoom);
 }
 
+void PreviewPanel::stopZoomAnimation() {
+    if (!m_zoomAnimation) return;
+    m_zoomAnimation->stop();
+    m_zoomAnimation->deleteLater();
+    m_zoomAnimation = nullptr;
+}
+
 void PreviewPanel::animateZoomTo(double zoom,
                                  const QPointF& viewportAnchor) {
-    const double target = std::clamp(zoom, 0.01, maximumSafeZoom());
-    if (qFuzzyCompare(m_zoom, target)) return;
-    if (m_zoomAnimation) {
-        m_zoomAnimation->stop();
-        m_zoomAnimation->deleteLater();
-    }
+    const double visibleZoom = inspectingOriginalPixels()
+        ? m_renderedImageSize.width() / displayedImage().width() : m_zoom;
+    const double requested = zoom * (visibleZoom / m_zoom);
+    const double target = std::clamp(requested, 0.01, maximumSafeZoom());
+    if (qFuzzyCompare(visibleZoom, target) ||
+        (requested > visibleZoom && target < visibleZoom)) return;
+    stopZoomAnimation();
     auto* animation = new QVariantAnimation(this);
     m_zoomAnimation = animation;
-    animation->setStartValue(m_zoom);
+    animation->setStartValue(visibleZoom);
     animation->setEndValue(target);
     animation->setDuration(StyleTokens::Motion::kBaseMs);
     animation->setEasingCurve(QEasingCurve::OutCubic);
     connect(animation, &QVariantAnimation::valueChanged, this,
             [this, viewportAnchor](const QVariant& value) {
+                m_zoom100Btn->setChecked(false);
                 setZoomAnchored(value.toDouble(), viewportAnchor);
             });
     connect(animation, &QVariantAnimation::finished, this,
@@ -697,11 +877,9 @@ void PreviewPanel::loadImage(const QString& filePath) {
     }
 
     QFileInfo info(filePath);
-    if (!info.exists()) {
-        qWarning() << "文件不存在:" << filePath;
-        return;
-    }
     beginContentSwitch(sourceContentKey(filePath));
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
     setPointSelectionActive(false);
     clearSelectedPoint();
     clearMaskOverlay();
@@ -796,12 +974,19 @@ void PreviewPanel::loadImage(const QImage& image,
         return;
     }
     const bool sameContent = beginContentSwitch(contentKey);
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
     if (!sameContent) {
         setPointSelectionActive(false);
         clearSelectedPoint();
         clearMaskOverlay();
     }
     m_currentImage = image;
+    m_currentFilePath.clear();
+    m_imageFileName = isShowingHistoryResult()
+        ? QFileInfo(m_currentContentKey.mid(QStringLiteral("history:").size())).fileName()
+        : QString();
+    m_imageExposure = m_imageIso = m_imageFocalLength = 0;
     m_showingResult = false;
     resetComparison();
 
@@ -826,21 +1011,19 @@ void PreviewPanel::load16BitImage(const std::vector<uint16_t>& data, int w,
                                   int h, const QString& contentKey) {
     ++m_previewGeneration;
     m_previewPool.clear();
-    const PreviewImage8 preview = PreviewToneMapper::mapMono16(data, w, h);
-    if (preview.rgb.empty()) {
+    const QImage image = srgbImage(PreviewToneMapper::mapSrgbMono16(data, w, h));
+    if (image.isNull()) {
         clearImage();
         return;
     }
     const bool sameContent = beginContentSwitch(contentKey);
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
     if (!sameContent) {
         setPointSelectionActive(false);
         clearSelectedPoint();
         clearMaskOverlay();
     }
-
-    const QImage borrowed(preview.rgb.data(), preview.width, preview.height,
-                          preview.width * 3, QImage::Format_RGB888);
-    const QImage image = borrowed.copy();
 
     m_currentImage = image;
     m_showingResult = true;
@@ -858,12 +1041,47 @@ void PreviewPanel::loadRgb16BitImage(const std::vector<uint16_t>& rgb, int w, in
     loadRgb16BitImage(rgb, w, h, legacyResultContentKey());
 }
 
+void PreviewPanel::setFullResolutionSource(
+    std::shared_ptr<const std::vector<uint16_t>> rgb, int w, int h) {
+    if (rgb && w > 0 && h > 0) {
+        m_pendingFullResolution = std::move(rgb);
+        m_pendingFullResolutionSize = QSize(w, h);
+        return;
+    }
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
+    if (!m_fullResolution) return;
+    const QPointF center = inspectionCenter();
+    clearFullResolutionSource();
+    updateScientificStretchButton();
+    applyZoom();
+    restoreInspectionCenter(center);
+    updateZoomDisplay();
+    positionCanvasOverlays();
+}
+
+void PreviewPanel::clearFullResolutionSource() {
+    m_fullResolution.reset();
+    m_fullResolutionSize = {};
+    clearScientificStretch();
+}
+
+void PreviewPanel::attachFullResolutionSource(
+    const std::vector<uint16_t>& data, QSize size) {
+    if (m_pendingFullResolution.get() == &data && m_pendingFullResolutionSize == size) {
+        m_fullResolution = std::move(m_pendingFullResolution);
+        m_fullResolutionSize = size;
+    }
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
+}
+
 void PreviewPanel::loadRgb16BitImage(const std::vector<uint16_t>& rgb, int w,
                                      int h, const QString& contentKey) {
     ++m_previewGeneration;
     m_previewPool.clear();
-    const PreviewImage8 preview = PreviewToneMapper::mapRgb16(rgb, w, h);
-    if (preview.rgb.empty()) {
+    const QImage image = srgbImage(PreviewToneMapper::mapSrgb16(rgb, w, h));
+    if (image.isNull()) {
         clearImage();
         return;
     }
@@ -874,10 +1092,7 @@ void PreviewPanel::loadRgb16BitImage(const std::vector<uint16_t>& rgb, int w,
         clearMaskOverlay();
     }
 
-    const QImage borrowed(preview.rgb.data(), preview.width, preview.height,
-                          preview.width * 3, QImage::Format_RGB888);
-    const QImage image = borrowed.copy();
-
+    attachFullResolutionSource(rgb, QSize(w, h));
     m_currentImage = image;
     m_showingResult = true;
     resetComparison();
@@ -901,19 +1116,12 @@ void PreviewPanel::loadRgb16BitComparison(const QImage& before,
 
 void PreviewPanel::loadRgb16BitComparison(
     const QImage& before, const std::vector<uint16_t>& afterRgb,
-    int w, int h, uint16_t blackPoint, uint16_t whitePoint,
+    int w, int h, uint16_t, uint16_t,
     const QString& contentKey) {
     ++m_previewGeneration;
     m_previewPool.clear();
-    const int comparisonLongSide = before.isNull()
-        ? 2400 : std::max(before.width(), before.height());
-    PreviewImage8 preview = PreviewToneMapper::mapRgb16WithRange(
-        afterRgb, w, h, blackPoint, whitePoint, comparisonLongSide);
-    if (preview.rgb.empty()) {
-        preview = PreviewToneMapper::mapRgb16(
-            afterRgb, w, h, comparisonLongSide);
-    }
-    if (preview.rgb.empty()) {
+    const QImage after = srgbImage(PreviewToneMapper::mapSrgb16(afterRgb, w, h));
+    if (after.isNull()) {
         clearImage();
         return;
     }
@@ -924,9 +1132,7 @@ void PreviewPanel::loadRgb16BitComparison(
         clearMaskOverlay();
     }
 
-    const QImage borrowed(preview.rgb.data(), preview.width, preview.height,
-                          preview.width * 3, QImage::Format_RGB888);
-    const QImage after = borrowed.copy();
+    attachFullResolutionSource(afterRgb, QSize(w, h));
     m_currentImage = after;
     m_showingResult = true;
     m_currentFilePath.clear();
@@ -935,8 +1141,6 @@ void PreviewPanel::loadRgb16BitComparison(
     m_imageExposure = 0.0;
     m_imageFocalLength = 0;
 
-    // Both sides use the pre-finishing display range and the same long-side
-    // limit, so the split does not manufacture contrast or sharpness changes.
     if (!before.isNull()) {
         setComparisonImages(
             before.size() == after.size()
@@ -953,6 +1157,12 @@ void PreviewPanel::loadRgb16BitComparison(
 
 void PreviewPanel::clearImage() {
     saveCurrentViewState();
+    m_unreachableInspectionCenter.reset();
+    stopZoomAnimation();
+    clearFullResolutionSource();
+    m_pendingFullResolution.reset();
+    m_pendingFullResolutionSize = {};
+    m_renderedImageSize = {};
     ++m_viewRestoreGeneration;
     m_pendingViewState.reset();
     m_currentContentKey.clear();
@@ -961,12 +1171,12 @@ void PreviewPanel::clearImage() {
     m_selectedPointY = -1.0;
     ++m_previewGeneration;
     m_previewPool.clear();
-    m_maskOverlay = QImage();
-    m_maskOverlayVisible = false;
     m_currentImage = QImage();
+    clearMaskOverlay();
     m_resultLabel.clear();
     m_beforeImage = QImage();
     m_afterImage = QImage();
+    invalidateComparisonRenderCache();
     m_currentFilePath.clear();
     m_imageFileName.clear();
     m_imageIso = 0;
@@ -991,12 +1201,16 @@ void PreviewPanel::clearImage() {
     updatePreviewStateLabel();
     m_resultSummary->hide();
     m_maskEditControls->setVisible(false);
+    m_maskLegend->hide();
     m_bottomBar->setVisible(false);
-    m_bottomInfo->setText(QCoreApplication::translate("Nebulens", "缩放: 100% | 就绪"));
-    m_mouseInfo->setText(QCoreApplication::translate("Nebulens", "鼠标: — | RGB: —"));
+    m_bottomInfo->clear();
+    m_bottomFileName->clear();
+    m_mouseInfo->clear();
 }
 
 void PreviewPanel::setZoom(double zoom) {
+    stopZoomAnimation();
+    m_zoom100Btn->setChecked(qFuzzyCompare(zoom, 1.0));
     setZoomAnchored(zoom, viewportCenter());
 }
 
@@ -1029,19 +1243,19 @@ bool PreviewPanel::updatePreviewStateLabel() {
     return textChanged || visibilityChanged;
 }
 
+void PreviewPanel::setSamplingAvailable(bool available) {
+    if (!m_infoBtn || m_infoBtn->isEnabled() == available) return;
+    if (!available && m_pointSelectionActive) setPointSelectionActive(false);
+    m_infoBtn->setEnabled(available);
+    m_infoBtn->setVisible(available && m_showingResult);
+    positionCanvasOverlays();
+}
+
 void PreviewPanel::setPointSelectionActive(bool active) {
     m_pointSelectionActive = active && !m_currentImage.isNull();
     if (!m_imageLabel) return;
     if (m_pointSelectionActive && hasComparison()) {
-        m_viewMode = 0;
-        m_beforeAfterMode = false;
-        if (m_beforeBtn) m_beforeBtn->setChecked(true);
-        emit beforeAfterModeChanged(false);
-        if (m_fitToView) {
-            applyFitZoom();
-        } else {
-            applyZoom();
-        }
+        onViewModeChanged(0);
     }
     if (m_infoBtn) {
         const QSignalBlocker blocker(m_infoBtn);
@@ -1074,6 +1288,9 @@ void PreviewPanel::clearSelectedPoint() {
 void PreviewPanel::onFitView() {
     if (m_currentImage.isNull()) return;
 
+    stopZoomAnimation();
+    m_unreachableInspectionCenter.reset();
+    m_zoom100Btn->setChecked(false);
     m_fitToView = true;
     applyFitZoom();
 }
@@ -1118,26 +1335,76 @@ void PreviewPanel::onZoomOut() {
 }
 
 void PreviewPanel::onToggleBeforeAfter() {
-    if (!hasComparison()) return;
-    m_beforeAfterMode = true;
-    m_viewMode = 2;
-    if (m_splitBtn) m_splitBtn->setChecked(true);
-    applyZoom();
-    if (m_fitToView) {
-        applyFitZoom();
-    }
+    onViewModeChanged(2);
 }
 
 void PreviewPanel::onViewModeChanged(int id) {
     if (!hasComparison()) return;
+    const QPointF center = inspectionCenter();
     m_viewMode = std::clamp(id, 0, 2);
+    if (m_viewMode != 1) clearScientificStretch();
     m_beforeAfterMode = m_viewMode == 2;
     updateComparisonButtons();
     emit beforeAfterModeChanged(m_beforeAfterMode);
-    applyZoom();
     if (m_fitToView) {
         applyFitZoom();
+    } else {
+        applyZoom();
+        restoreInspectionCenter(center);
+        updateZoomDisplay();
     }
+}
+
+void PreviewPanel::toggleScientificStretch(bool enabled) {
+    if (enabled && m_fullResolution) {
+        try {
+            const int w = m_fullResolutionSize.width();
+            const int h = m_fullResolutionSize.height();
+            const auto [black, white] = PreviewToneMapper::rgbStretchRange(
+                *m_fullResolution, w, h);
+            m_scientificStretch = std::make_unique<PreviewToneMapper::TransferTable>(
+                PreviewToneMapper::scientificStretchTable(black, white));
+            m_scientificImage = srgbImage(PreviewToneMapper::mapRgb16WithTransfer(
+                *m_fullResolution, w, h, *m_scientificStretch));
+        } catch (const std::bad_alloc&) {
+            m_scientificImage = {};
+        }
+        if (m_scientificImage.isNull()) {
+            clearScientificStretch();
+            showResultSummary(QCoreApplication::translate("Nebulens", "无法生成科学拉伸预览"));
+        }
+    } else {
+        clearScientificStretch();
+    }
+
+    updateScientificStretchButton();
+    if (m_scientificStretch && m_viewMode != 1) {
+        onViewModeChanged(1);
+    } else {
+        updateImageDisplay();
+        updateZoomDisplay();
+    }
+}
+
+void PreviewPanel::clearScientificStretch() {
+    if (!m_scientificStretch && !m_scientificStretchBtn->isChecked()) return;
+    m_scientificStretch.reset();
+    m_scientificImage = {};
+    updateScientificStretchButton();
+}
+
+void PreviewPanel::updateScientificStretchButton() {
+    const QSignalBlocker blocker(m_scientificStretchBtn);
+    m_scientificStretchBtn->setVisible(m_fullResolution != nullptr);
+    m_scientificStretchBtn->setChecked(m_scientificStretch != nullptr);
+    setButtonVariant(m_scientificStretchBtn, m_scientificStretch
+        ? StyleTokens::Properties::kSecondaryButton
+        : StyleTokens::Properties::kGhost);
+}
+
+const PreviewToneMapper::TransferTable& PreviewPanel::displayTransfer() const {
+    return m_scientificStretch ? *m_scientificStretch
+                               : PreviewToneMapper::linearToSrgb8Table();
 }
 
 void PreviewPanel::onToggleInfo() {
@@ -1170,9 +1437,105 @@ void PreviewPanel::updateImageDisplay() {
     applyZoom();
 }
 
+bool PreviewPanel::inspectingOriginalPixels() const {
+    return m_fullResolution && m_viewMode == 1 &&
+        !m_fitToView && m_zoom100Btn->isChecked();
+}
+
+QPoint PreviewPanel::sourcePixelAt(const QPointF& labelPosition) const {
+    const qreal dpr = m_imageLabel->devicePixelRatioF();
+    const QPointF position = m_imageLabel->mapTo(window(), QPointF()) * dpr;
+    const QPointF sample = labelPosition * dpr + (position - devicePixelOrigin(position));
+    const QPoint pixel(qFloor(sample.x()), qFloor(sample.y()));
+    if (QRect(QPoint(), m_fullResolutionSize).contains(pixel)) return pixel;
+    return QPoint(-1, -1);
+}
+
+void PreviewPanel::paintOriginalPixels(QPainter& painter, const QRect& exposed) const {
+    const qreal dpr = m_imageLabel->devicePixelRatioF();
+    const QPointF origin = painter.deviceTransform().map(QPointF());
+    const QPointF shift = (devicePixelOrigin(origin) - origin) / dpr;
+    const QRectF region = QRectF(exposed).translated(-shift);
+    painter.translate(shift);
+    const int width = m_fullResolutionSize.width();
+    const int height = m_fullResolutionSize.height();
+    const int left = std::max(0, qFloor(region.left() * dpr));
+    const int top = std::max(0, qFloor(region.top() * dpr));
+    const int right = std::min(width, qCeil(region.right() * dpr));
+    const int bottom = std::min(height, qCeil(region.bottom() * dpr));
+    const auto& data = *m_fullResolution;
+    const auto& lookup = displayTransfer();
+    // The scroll area represents the whole image, while each paint converts
+    // only the exposed source pixels and holds at most one 512×512 tile.
+    constexpr int tileSize = 512;
+    for (int y = top; y < bottom; y += tileSize) {
+        for (int x = left; x < right; x += tileSize) {
+            QImage tile(std::min(tileSize, right - x), std::min(tileSize, bottom - y),
+                        QImage::Format_RGB32);
+            if (tile.isNull()) return;
+            tile.setColorSpace(QColorSpace::SRgb);
+            tile.setDevicePixelRatio(dpr);
+            for (int row = 0; row < tile.height(); ++row) {
+                auto* output = reinterpret_cast<QRgb*>(tile.scanLine(row));
+                const auto* input = data.data() +
+                    (static_cast<size_t>(y + row) * width + x) * 3;
+                for (int column = 0; column < tile.width(); ++column, input += 3) {
+                    output[column] = qRgb(lookup[input[0]], lookup[input[1]], lookup[input[2]]);
+                }
+            }
+            painter.drawImage(QPointF(x / dpr, y / dpr), tile);
+        }
+    }
+
+    if (m_maskOverlayVisible) {
+        const QRectF overlayRegion = region.intersected(
+            QRectF(QPointF(), m_renderedImageSize));
+        const auto drawOverlay = [&](const QImage& image, bool smooth) {
+            if (image.isNull() || overlayRegion.isEmpty()) return;
+            const double sx = image.width() / m_renderedImageSize.width();
+            const double sy = image.height() / m_renderedImageSize.height();
+            painter.setRenderHint(QPainter::SmoothPixmapTransform, smooth);
+            painter.drawImage(overlayRegion, image,
+                QRectF(overlayRegion.x() * sx, overlayRegion.y() * sy,
+                       overlayRegion.width() * sx, overlayRegion.height() * sy));
+        };
+        drawOverlay(m_maskOverlay, true);
+        drawOverlay(m_groundHintOverlay, false);
+    }
+    drawSelectedPoint(painter);
+}
+
+void PreviewPanel::drawSelectedPoint(QPainter& painter) const {
+    if (m_selectedPointX < 0.0 || m_selectedPointY < 0.0) return;
+    const QPointF center(m_selectedPointX * m_renderedImageSize.width(),
+                         m_selectedPointY * m_renderedImageSize.height());
+    painter.setRenderHint(QPainter::Antialiasing, true);
+    painter.setBrush(Qt::NoBrush);
+    painter.setPen(QPen(tokenColor(StyleTokens::Colors::kPhotoBadge), 4.0));
+    painter.drawEllipse(center, 8.0, 8.0);
+    painter.setPen(QPen(tokenColor(StyleTokens::Colors::kPhotoInk), 2.0));
+    painter.drawEllipse(center, 8.0, 8.0);
+    painter.drawLine(center + QPointF(-12.0, 0.0), center + QPointF(-5.0, 0.0));
+    painter.drawLine(center + QPointF(5.0, 0.0), center + QPointF(12.0, 0.0));
+    painter.drawLine(center + QPointF(0.0, -12.0), center + QPointF(0.0, -5.0));
+    painter.drawLine(center + QPointF(0.0, 5.0), center + QPointF(0.0, 12.0));
+}
+
 void PreviewPanel::applyZoom() {
     const QImage& image = displayedImage();
     if (image.isNull()) return;
+
+    if (inspectingOriginalPixels()) {
+        if (!m_imageLabel->pixmap().isNull()) m_imageLabel->clear();
+        const qreal dpr = m_imageLabel->devicePixelRatioF();
+        m_renderedImageSize = QSizeF(m_fullResolutionSize) / dpr;
+        const QSize size(qCeil(m_renderedImageSize.width()), qCeil(m_renderedImageSize.height()));
+        m_imageLabel->setFixedSize(size);
+        m_imageContainer->setMinimumSize(size + QSize(2 * kPreviewSideInset,
+                                                      2 * kPreviewVerticalInset));
+        m_imageLabel->update();
+        return;
+    }
 
     const int w = std::max(1, qRound(image.width() * m_zoom));
     const int h = std::max(1, qRound(image.height() * m_zoom));
@@ -1266,25 +1629,10 @@ void PreviewPanel::applyZoom() {
         painter.drawImage(0, 0, scaledHints);
     }
 
+    m_renderedImageSize = QSizeF(pixmap.size());
     if (m_selectedPointX >= 0.0 && m_selectedPointY >= 0.0) {
         QPainter painter(&pixmap);
-        painter.setRenderHint(QPainter::Antialiasing, true);
-        const auto drawMarker = [&painter](const QPointF& center) {
-            painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(tokenColor(StyleTokens::Colors::kPhotoBadge), 4.0));
-            painter.drawEllipse(center, 8.0, 8.0);
-            painter.setPen(QPen(tokenColor(StyleTokens::Colors::kPhotoInk), 2.0));
-            painter.drawEllipse(center, 8.0, 8.0);
-            painter.drawLine(center + QPointF(-12.0, 0.0),
-                             center + QPointF(-5.0, 0.0));
-            painter.drawLine(center + QPointF(5.0, 0.0),
-                             center + QPointF(12.0, 0.0));
-            painter.drawLine(center + QPointF(0.0, -12.0),
-                             center + QPointF(0.0, -5.0));
-            painter.drawLine(center + QPointF(0.0, 5.0),
-                             center + QPointF(0.0, 12.0));
-        };
-        drawMarker(QPointF(m_selectedPointX * w, m_selectedPointY * h));
+        drawSelectedPoint(painter);
     }
 
     m_imageLabel->setPixmap(pixmap);
@@ -1324,6 +1672,24 @@ bool PreviewPanel::imageSampleAt(const QPoint& labelPosition,
     return x >= 0 && x < image->width() && y >= 0 && y < image->height();
 }
 
+std::optional<QPointF> PreviewPanel::normalizedSampleAt(const QPointF& labelPosition) const {
+    QSize size;
+    QPoint pixel;
+    if (inspectingOriginalPixels()) {
+        size = m_fullResolutionSize;
+        pixel = sourcePixelAt(labelPosition);
+        if (pixel.x() < 0) return std::nullopt;
+    } else {
+        const QImage* image = nullptr;
+        if (!imageSampleAt(labelPosition.toPoint(), image, pixel.rx(), pixel.ry())) {
+            return std::nullopt;
+        }
+        size = image->size();
+    }
+    return QPointF((pixel.x() + 0.5) / size.width(),
+                   (pixel.y() + 0.5) / size.height());
+}
+
 double PreviewPanel::maximumSafeZoom() const {
     const QImage& image = displayedImage();
     if (image.isNull()) return 1.0;
@@ -1339,41 +1705,63 @@ double PreviewPanel::maximumSafeZoom() const {
 }
 
 const QImage& PreviewPanel::displayedImage() const {
+    if (!m_scientificImage.isNull()) return m_scientificImage;
     if (m_viewMode == 0 && hasComparison()) return m_beforeImage;
     if ((m_viewMode == 1 || m_viewMode == 2) && hasComparison()) return m_afterImage;
     return m_currentImage;
 }
 
 void PreviewPanel::updateZoomDisplay() {
-    QString info;
-    if (!m_currentImage.isNull()) {
-        info = QCoreApplication::translate("Nebulens", "缩放: %1% | %2×%3")
-            .arg(qRound(m_zoom * 100))
-            .arg(m_currentImage.width())
-            .arg(m_currentImage.height());
-
-        if (m_imageIso > 0) {
-            info += QCoreApplication::translate("Nebulens", " | ISO %1").arg(m_imageIso);
-        }
-        if (m_imageExposure > 0) {
-            info += QCoreApplication::translate("Nebulens", " | %1").arg(formatExposureTime(m_imageExposure));
-        }
-        if (m_imageFocalLength > 0) {
-            info += QCoreApplication::translate("Nebulens", " | %1mm").arg(m_imageFocalLength);
-        }
-        if (!m_imageFileName.isEmpty()) {
-            info += QCoreApplication::translate("Nebulens", " | %1").arg(m_imageFileName);
-        }
+    const bool original = inspectingOriginalPixels();
+    const bool cameraPreview = !m_currentFilePath.isEmpty();
+    const bool history = isShowingHistoryResult();
+    const QSize size = original ? m_fullResolutionSize : displayedImage().size();
+    QString mode;
+    if (original) {
+        mode = QCoreApplication::translate("Nebulens", "成片原像素");
+    } else if (cameraPreview) {
+        mode = QCoreApplication::translate("Nebulens", "相机预览");
+    } else if (history) {
+        mode = QCoreApplication::translate("Nebulens", "只读历史预览");
+    } else if (m_fullResolution) {
+        mode = QCoreApplication::translate("Nebulens", "成片预览");
     } else {
-        info = QCoreApplication::translate("Nebulens", "缩放: %1% | 就绪").arg(qRound(m_zoom * 100));
+        mode = QCoreApplication::translate("Nebulens", "预览");
     }
-    m_bottomInfo->setText(info);
+    QString status = QCoreApplication::translate("Nebulens", "%1 %2% · %3×%4")
+        .arg(mode).arg(qRound(m_zoom * 100)).arg(size.width()).arg(size.height());
+    if (m_scientificStretch) {
+        status += QStringLiteral(" · ") + QCoreApplication::translate("Nebulens", "科学拉伸");
+    } else if ((m_showingResult || history) && m_currentImage.colorSpace() == QColorSpace::SRgb) {
+        status += QStringLiteral(" · sRGB");
+    }
+    m_bottomInfo->setText(status);
+
+    const QString fileName = (cameraPreview || history) ? m_imageFileName : QString();
+    m_bottomFileName->setText(fileName);
+    m_bottomFileName->setToolTip(fileName.toHtmlEscaped());
+    QStringList details;
+    if (!m_imageFileName.isEmpty()) details << m_imageFileName;
+    if (m_imageIso > 0) details << QStringLiteral("ISO %1").arg(m_imageIso);
+    if (m_imageExposure > 0) details << formatExposureTime(m_imageExposure);
+    if (m_imageFocalLength > 0) details << QStringLiteral("%1 mm").arg(m_imageFocalLength);
+    m_bottomInfo->setToolTip(details.join(QStringLiteral(" · ")).toHtmlEscaped());
+    if (!m_pointSelectionActive) m_mouseInfo->clear();
     if (m_zoomLabel) {
         m_zoomLabel->setText(QString("%1%").arg(qRound(m_zoom * 100)));
     }
-    if (m_zoom100Btn) m_zoom100Btn->setEnabled(!m_currentImage.isNull());
+    if (m_zoom100Btn) {
+        m_zoom100Btn->setEnabled(!m_currentImage.isNull());
+        const QString action = m_fullResolution && m_viewMode == 1
+            ? QCoreApplication::translate("Nebulens", "显示原像素 (1)")
+            : QCoreApplication::translate("Nebulens", "预览 100% (1)");
+        m_zoom100Btn->setToolTip(action);
+        m_zoom100Btn->setAccessibleName(action);
+    }
     if (m_zoomInBtn) {
-        const bool atLimit = m_zoom >= maximumSafeZoom() - 0.0001;
+        const double visibleZoom = original
+            ? m_renderedImageSize.width() / displayedImage().width() : m_zoom;
+        const bool atLimit = visibleZoom >= maximumSafeZoom() - 0.0001;
         m_zoomInBtn->setEnabled(!m_currentImage.isNull() && !atLimit);
         m_zoomInBtn->setToolTip(atLimit
             ? QCoreApplication::translate("Nebulens", "已达安全缩放上限")
@@ -1406,13 +1794,15 @@ bool PreviewPanel::eventFilter(QObject* watched, QEvent* event) {
     }
 
     if (m_scrollArea && watched == m_scrollArea->viewport()) {
-        if (event->type() == QEvent::Resize && m_fitToView &&
-            !m_currentImage.isNull() && !m_fitUpdatePending) {
+        if (event->type() == QEvent::Resize && !m_currentImage.isNull() &&
+            !m_fitUpdatePending) {
             m_fitUpdatePending = true;
             QTimer::singleShot(0, this, [this]() {
                 m_fitUpdatePending = false;
-                if (m_fitToView && !m_currentImage.isNull()) {
-                    applyFitZoom();
+                if (m_currentImage.isNull()) return;
+                if (m_fitToView) applyFitZoom();
+                else if (m_unreachableInspectionCenter) {
+                    restoreInspectionCenter(*m_unreachableInspectionCenter);
                 }
             });
         }
@@ -1422,6 +1812,17 @@ bool PreviewPanel::eventFilter(QObject* watched, QEvent* event) {
     if (watched != m_imageLabel || m_currentImage.isNull()) {
         return QWidget::eventFilter(watched, event);
     }
+
+#if QT_VERSION >= QT_VERSION_CHECK(6, 6, 0)
+    if (event->type() == QEvent::DevicePixelRatioChange && inspectingOriginalPixels()) {
+        const QPointF center = inspectionCenter();
+        QTimer::singleShot(0, this, [this, center, key = m_currentContentKey]() {
+            if (key != m_currentContentKey || !inspectingOriginalPixels()) return;
+            applyZoom();
+            restoreInspectionCenter(center);
+        });
+    }
+#endif
 
     if (event->type() == QEvent::Wheel) {
         auto* wheel = static_cast<QWheelEvent*>(event);
@@ -1481,18 +1882,9 @@ bool PreviewPanel::eventFilter(QObject* watched, QEvent* event) {
                 return true;
             }
             if (m_pointSelectionActive) {
-                const QImage* sampled = nullptr;
-                int x = -1;
-                int y = -1;
-                if (imageSampleAt(mouse->position().toPoint(), sampled, x, y)) {
-                    const double normalizedX = std::clamp(
-                        (x + 0.5) / std::max(1, sampled->width()), 0.0,
-                        std::nextafter(1.0, 0.0));
-                    const double normalizedY = std::clamp(
-                        (y + 0.5) / std::max(1, sampled->height()), 0.0,
-                        std::nextafter(1.0, 0.0));
+                if (const auto point = normalizedSampleAt(mouse->position())) {
                     setPointSelectionActive(false);
-                    emit imagePointSelected(normalizedX, normalizedY);
+                    emit imagePointSelected(point->x(), point->y());
                 }
                 return true;
             }
@@ -1534,24 +1926,46 @@ bool PreviewPanel::eventFilter(QObject* watched, QEvent* event) {
             const QPoint global = mouse->globalPosition().toPoint();
             const QPoint delta = global - m_lastPanPos;
             m_lastPanPos = global;
-            m_scrollArea->horizontalScrollBar()->setValue(
-                m_scrollArea->horizontalScrollBar()->value() - delta.x());
-            m_scrollArea->verticalScrollBar()->setValue(
-                m_scrollArea->verticalScrollBar()->value() - delta.y());
+            auto* horizontal = m_scrollArea->horizontalScrollBar();
+            auto* vertical = m_scrollArea->verticalScrollBar();
+            const QPoint previous(horizontal->value(), vertical->value());
+            horizontal->setValue(previous.x() - delta.x());
+            vertical->setValue(previous.y() - delta.y());
+            if (QPoint(horizontal->value(), vertical->value()) != previous) {
+                m_unreachableInspectionCenter.reset();
+            }
         }
 
-        const QImage* sampled = nullptr;
         int x = -1;
         int y = -1;
-        if (imageSampleAt(mouse->position().toPoint(), sampled, x, y)) {
-            const QRgb pixel = sampled->pixel(x, y);
+        QRgb pixel = 0;
+        bool found = false;
+        if (inspectingOriginalPixels()) {
+            const QPoint source = sourcePixelAt(mouse->position());
+            x = source.x();
+            y = source.y();
+            if (x >= 0) {
+                const size_t offset = (static_cast<size_t>(y) * m_fullResolutionSize.width() + x) * 3;
+                const auto* input = m_fullResolution->data() + offset;
+                const auto& lookup = displayTransfer();
+                pixel = qRgb(lookup[input[0]], lookup[input[1]], lookup[input[2]]);
+                found = true;
+            }
+        } else {
+            const QImage* sampled = nullptr;
+            if (imageSampleAt(mouse->position().toPoint(), sampled, x, y)) {
+                pixel = sampled->pixel(x, y);
+                found = true;
+            }
+        }
+        if (found) {
             emit mousePixelInfo(x, y, qRed(pixel), qGreen(pixel), qBlue(pixel));
             m_mouseInfo->setText(
-                QCoreApplication::translate("Nebulens", "鼠标: %1,%2 | RGB: (%3, %4, %5)")
+                QCoreApplication::translate("Nebulens", "%1,%2 · RGB %3, %4, %5")
                     .arg(x).arg(y)
                     .arg(qRed(pixel)).arg(qGreen(pixel)).arg(qBlue(pixel)));
         } else {
-            m_mouseInfo->setText(QCoreApplication::translate("Nebulens", "鼠标: — | RGB: —"));
+            m_mouseInfo->clear();
         }
         return true;
     }
@@ -1580,7 +1994,7 @@ bool PreviewPanel::eventFilter(QObject* watched, QEvent* event) {
     }
 
     if (event->type() == QEvent::Leave) {
-        m_mouseInfo->setText(QCoreApplication::translate("Nebulens", "鼠标: — | RGB: —"));
+        m_mouseInfo->clear();
     }
     return QWidget::eventFilter(watched, event);
 }
@@ -1594,15 +2008,7 @@ void PreviewPanel::resetZoom() {
 }
 
 void PreviewPanel::setBeforeAfterMode(bool enabled) {
-    if (!hasComparison()) return;
-    m_viewMode = enabled ? 2 : 1;
-    m_beforeAfterMode = enabled;
-    updateComparisonButtons();
-    emit beforeAfterModeChanged(enabled);
-    applyZoom();
-    if (m_fitToView) {
-        applyFitZoom();
-    }
+    onViewModeChanged(enabled ? 2 : 1);
 }
 
 void PreviewPanel::cycleComparisonMode() {
@@ -1664,6 +2070,7 @@ void PreviewPanel::setComparisonImages(const QImage& before, const QImage& after
         resetComparison();
         return;
     }
+    if (after.cacheKey() != m_currentImage.cacheKey()) clearFullResolutionSource();
     const bool replacingExistingComparison = hasComparison();
     m_beforeImage = before;
     m_afterImage = after;
@@ -1714,7 +2121,11 @@ void PreviewPanel::showResultSummary(const QString& summary) {
 }
 
 void PreviewPanel::clearComparison() {
+    const QPointF center = inspectionCenter();
     resetComparison();
+    updateImageDisplay();
+    restoreInspectionCenter(center);
+    updateZoomDisplay();
 }
 
 void PreviewPanel::resetComparison() {
@@ -1796,6 +2207,7 @@ void PreviewPanel::clearMaskOverlay() {
     m_editedMaskWidth = 0;
     m_editedMaskHeight = 0;
     if (m_maskEditControls) m_maskEditControls->setVisible(false);
+    m_maskLegend->hide();
     if (m_maskOverlayBtn) m_maskOverlayBtn->setVisible(false);
     if (m_maskOverlayBtn) m_maskOverlayBtn->setChecked(false);
     positionCanvasOverlays();
@@ -1813,20 +2225,11 @@ bool PreviewPanel::hasMaskData() const {
 
 bool PreviewPanel::maskPositionAt(const QPoint& labelPosition,
                                   QPoint& maskPoint) const {
-    const QImage* sampled = nullptr;
-    int imageX = -1;
-    int imageY = -1;
-    if (!hasMaskData() ||
-        !imageSampleAt(labelPosition, sampled, imageX, imageY) ||
-        !sampled || sampled->isNull()) {
-        return false;
-    }
-    maskPoint.setX(std::clamp(
-        static_cast<int>(static_cast<int64_t>(imageX) * m_editedMaskWidth /
-                         sampled->width()), 0, m_editedMaskWidth - 1));
-    maskPoint.setY(std::clamp(
-        static_cast<int>(static_cast<int64_t>(imageY) * m_editedMaskHeight /
-                         sampled->height()), 0, m_editedMaskHeight - 1));
+    if (!hasMaskData()) return false;
+    const auto point = normalizedSampleAt(labelPosition);
+    if (!point) return false;
+    maskPoint.setX(std::min(m_editedMaskWidth - 1, qFloor(point->x() * m_editedMaskWidth)));
+    maskPoint.setY(std::min(m_editedMaskHeight - 1, qFloor(point->y() * m_editedMaskHeight)));
     return true;
 }
 
@@ -1913,7 +2316,7 @@ void PreviewPanel::setMaskRefinementBusy(bool busy) {
     if (m_mouseInfo) {
         m_mouseInfo->setText(busy
             ? QCoreApplication::translate("Nebulens", "正在根据笔迹贴合地景边缘...")
-            : QCoreApplication::translate("Nebulens", "橙色=地景提示 | 蓝色=天空 | 绿色=地景"));
+            : QCoreApplication::translate("Nebulens", "橙色笔迹 · 青灰为天空，琥珀为地景"));
     }
 }
 

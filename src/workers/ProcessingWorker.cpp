@@ -1025,6 +1025,9 @@ void ProcessingWorker::run() {
     m_chromaticAberrationStats = {};
     m_skyGroundSkyFraction = 0.0;
     m_skyGroundMaskSource.clear();
+    m_timelapseSkyNeighborCounts.clear();
+    m_timelapseGroundProtectionDegraded = false;
+    m_needsGroundOnlyConfirmation = false;
     m_timelapseMotionProtectedPixelEvaluations = 0;
     m_timelapseFlickerCorrectedFrames = 0;
     m_timelapseMaximumFlickerGainChange = 0.0;
@@ -2223,13 +2226,7 @@ void ProcessingWorker::runTimelapse() {
 
     emit stageMessage(QCoreApplication::translate("Nebulens", "预解码 RAW 并检测星点..."));
     StarDetector detector;
-    DetectionOptions detectionOptions;
-    detectionOptions.spatiallyBalanced = true;
-    detectionOptions.maxCandidates = 60;
-    detectionOptions.maxStars = 30;
-    detectionOptions.gridCols = 6;
-    detectionOptions.gridRows = 4;
-    std::vector<std::vector<StarPoint>> detectedStars(
+    std::vector<AlignmentStarSelection> detectedStars(
         static_cast<size_t>(m_files.size()));
     int width = 0;
     int height = 0;
@@ -2266,9 +2263,9 @@ void ProcessingWorker::runTimelapse() {
         std::vector<uint16_t> luminance;
         if (ImageBufferUtils::extractLuminance(
                 image.data, width, height, luminance)) {
-            detector.detect(luminance, width, height,
-                            detectedStars[static_cast<size_t>(index)],
-                            detectionOptions);
+            detector.detectForAlignment(
+                luminance, width, height,
+                detectedStars[static_cast<size_t>(index)]);
         }
         if (!decodedCache.append(image.data)) {
             m_errorString = QCoreApplication::translate("Nebulens", "延时 RAW 临时缓存写入失败");
@@ -2294,27 +2291,27 @@ void ProcessingWorker::runTimelapse() {
     emit stageMessage(QCoreApplication::translate("Nebulens", "预分析邻近帧对齐..."));
     for (int targetIndex = 0; targetIndex < m_files.size(); ++targetIndex) {
         if (stopIfCancelled()) return;
+        const auto& targetStars = detectedStars[static_cast<size_t>(targetIndex)];
         const int start = std::max(0, targetIndex - radius);
         const int end = std::min(
             static_cast<int>(m_files.size()) - 1, targetIndex + radius);
         for (int sourceIndex = start; sourceIndex <= end; ++sourceIndex) {
             if (stopIfCancelled()) return;
             if (sourceIndex == targetIndex) continue;
-            if (detectedStars[static_cast<size_t>(targetIndex)].size() < 3 ||
-                detectedStars[static_cast<size_t>(sourceIndex)].size() < 3) {
-                continue;
-            }
+            const auto& sourceStars = detectedStars[static_cast<size_t>(sourceIndex)];
+            if (targetStars.fit.size() < 3 || sourceStars.fit.size() < 3) continue;
             AlignmentTransform transform;
             AlignmentQuality quality;
             AlignmentOptions options;
             options.imageWidth = width;
             options.imageHeight = height;
+            options.evaluationReferenceStars = &targetStars.evaluation;
+            options.evaluationSourceStars = &sourceStars.evaluation;
             const bool aligned = aligner.align(
-                    detectedStars[static_cast<size_t>(targetIndex)],
-                    detectedStars[static_cast<size_t>(sourceIndex)],
-                    transform, &quality, options);
+                targetStars.fit, sourceStars.fit, transform, &quality, options);
             if (stopIfCancelled()) return;
-            if (aligned) {
+            if (aligned && aligner.canApplyTransformRgb(
+                    rgbValueCount, width, height, transform)) {
                 transforms[static_cast<size_t>(targetIndex)].push_back(
                     {sourceIndex, transform});
                 ++alignedPairCount;
@@ -2337,10 +2334,7 @@ void ProcessingWorker::runTimelapse() {
         emit progress(25 + static_cast<int>(
             (targetIndex + 1) * 3.0 / m_files.size()));
     }
-    if (alignedPairCount == 0 && !protectGround) {
-        m_errorString = QCoreApplication::translate("Nebulens", "延时序列的邻近帧均无法完成星点对齐");
-        return;
-    }
+    detectedStars.clear();
 
     std::vector<uint8_t> skyMask;
     if (protectGround) {
@@ -2367,6 +2361,7 @@ void ProcessingWorker::runTimelapse() {
         if (stopIfCancelled()) return;
         if (!maskReady) {
             qWarning() << "延时地平线检测失败，本次按纯天空序列处理";
+            m_timelapseGroundProtectionDegraded = true;
             protectGround = false;
             skyMask.clear();
         } else {
@@ -2378,22 +2373,38 @@ void ProcessingWorker::runTimelapse() {
             m_skyGroundMaskSource = usedEmbeddedPreview
                 ? "timelapse-auto-preview"
                 : "timelapse-auto-linear";
-            if (!m_params.skyGroundMaskOutputPath.isEmpty()) {
-                const QImage borrowedMask(
-                    skyMask.data(), width, height, width,
-                    QImage::Format_Grayscale8);
-                if (!borrowedMask.copy().save(
-                        m_params.skyGroundMaskOutputPath)) {
-                    m_errorString = QCoreApplication::translate("Nebulens", "无法保存延时天地蒙版诊断图");
-                    return;
-                }
-            }
         }
     }
 
+    const bool groundOnly = temporalStrength > 0 && alignedPairCount == 0;
+    if (groundOnly) {
+        if (!protectGround) {
+            m_errorString = m_timelapseGroundProtectionDegraded
+                ? QCoreApplication::translate("Nebulens", "延时序列的邻近帧均无法完成星点对齐，且未检测到固定地景")
+                : QCoreApplication::translate("Nebulens", "延时序列的邻近帧均无法完成星点对齐");
+            return;
+        }
+        if (!m_params.allowGroundOnlyTimelapse) {
+            m_needsGroundOnlyConfirmation = true;
+            m_errorString = QCoreApplication::translate("Nebulens", "邻近帧均无法完成星点对齐。继续处理将只对固定地景做时域降噪。");
+            return;
+        }
+    }
+
+    if (protectGround && !m_params.skyGroundMaskOutputPath.isEmpty()) {
+        const QImage borrowedMask(skyMask.data(), width, height, width,
+                                  QImage::Format_Grayscale8);
+        if (!borrowedMask.copy().save(m_params.skyGroundMaskOutputPath)) {
+            m_errorString = QCoreApplication::translate("Nebulens", "无法保存延时天地蒙版诊断图");
+            return;
+        }
+    }
+
+    const bool smoothSequencePhotometry =
+        m_params.photometricNormalizationEnabled && !groundOnly;
     std::vector<TemporalPhotometricSmoother::Sample> sequencePhotometry(
         static_cast<size_t>(m_files.size()));
-    if (m_params.photometricNormalizationEnabled) {
+    if (smoothSequencePhotometry) {
         emit stageMessage(QCoreApplication::translate("Nebulens", "分析跨帧亮度与色偏曲线..."));
         const int anchorIndex = m_files.size() / 2;
         std::vector<uint16_t> anchorRgb;
@@ -2445,6 +2456,7 @@ void ProcessingWorker::runTimelapse() {
     flickerOptions.strength = 65.0;
 
     int writtenFrames = 0;
+    m_timelapseSkyNeighborCounts.reserve(static_cast<size_t>(m_files.size()));
     const int outputIndexWidth = std::max(
         4, static_cast<int>(QString::number(m_files.size()).size()));
     enum class NormalizationState {
@@ -2623,7 +2635,7 @@ void ProcessingWorker::runTimelapse() {
         }
 
         PhotometricModel flickerCorrection;
-        if (m_params.photometricNormalizationEnabled &&
+        if (smoothSequencePhotometry &&
             TemporalPhotometricSmoother::correctionForFrame(
                 sequencePhotometry, static_cast<size_t>(targetIndex),
                 flickerOptions, flickerCorrection)) {
@@ -2645,8 +2657,7 @@ void ProcessingWorker::runTimelapse() {
 
         if (targetIndex == m_selectedReferenceIndex) {
             const PreviewImage8 previewBefore =
-                PreviewToneMapper::mapRgb16WithRange(
-                    targetRgb, width, height, 0, 65535, 2400);
+                PreviewToneMapper::mapSrgb16(targetRgb, width, height, 2400);
             if (!previewBefore.rgb.empty()) {
                 const QImage borrowed(
                     previewBefore.rgb.data(), previewBefore.width,
@@ -2685,6 +2696,8 @@ void ProcessingWorker::runTimelapse() {
             outputDirectory.setAutoRemove(false);
             m_outputFile = outputDirectory.path();
         }
+        m_timelapseSkyNeighborCounts.push_back(temporalStrength > 0
+            ? static_cast<int>(skyResult.frameCount - 1) : 0);
         ++writtenFrames;
         m_frameCount = writtenFrames;
         if (stopIfCancelled()) return;
@@ -2864,8 +2877,8 @@ bool ProcessingWorker::finishResult(std::vector<uint16_t>& resultRgb,
         // Before/after comparison must use one fixed transfer function. If each
         // side chooses its own percentile range, contrast and black-point
         // changes introduced by finishing would be visually hidden.
-        const PreviewImage8 preview = PreviewToneMapper::mapRgb16WithRange(
-            resultRgb, width, height, 0, 65535, kComparisonLongSide);
+        const PreviewImage8 preview = PreviewToneMapper::mapSrgb16(
+            resultRgb, width, height, kComparisonLongSide);
         if (!preview.rgb.empty()) {
             const QImage borrowed(preview.rgb.data(), preview.width,
                                   preview.height, preview.width * 3,

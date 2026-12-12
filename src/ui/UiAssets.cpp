@@ -261,6 +261,11 @@ void paintGlyph(QPainter& painter, UiAssets::Glyph glyph,
             painter.drawLine(QPointF(8.0, 5.0), QPointF(15.0, 12.0));
             painter.drawLine(QPointF(15.0, 12.0), QPointF(8.0, 19.0));
             break;
+        case UiAssets::Glyph::ChevronDown:
+            painter.setPen(iconPen(color, 1.8));
+            painter.drawPolyline(QPolygonF{{6.0, 9.0}, {12.0, 15.0},
+                                            {18.0, 9.0}});
+            break;
         case UiAssets::Glyph::More:
             painter.setPen(Qt::NoPen);
             painter.setBrush(color);

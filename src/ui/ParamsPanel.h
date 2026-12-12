@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QStringList>
+#include <map>
 #include <QWidget>
 #include "core/AutoOptimizeEngine.h"
 #include "core/PresetManager.h"
@@ -8,6 +9,7 @@
 #include "ui/ProcessingScene.h"
 #include "ui/WorkflowRail.h"
 
+class QPlainTextEdit;
 class QScrollArea;
 class QVBoxLayout;
 class QComboBox;
@@ -53,12 +55,15 @@ public:
     QString outputPath() const;
     QString selectedReferenceFrame() const;
 
+    void invalidateSceneSamples();
     void clearProjectSources();  // Clear project inputs, not output or adjustment preferences.
     void updateRefFrameList(const QStringList& fileNames);
     void setSelectedReferenceFrame(const QString& filePath);  // Mirror the project; empty is automatic.
     void recommendStackMethod(int frameCount);
     void saveCurrentSettings();
     void setOutputPath(const QString& path);
+    void setSelectedPhoto(const QString& path, int iso = 0, double seconds = 0,
+                          double aperture = 0, int focalLength = 0);
     void setAssetSummary(int total, int available,
                          const QString& reference, bool ready);
 
@@ -95,7 +100,8 @@ public:
     void showCalibrationSettings();
     void showOutputSettings();
     void showWorkflowStage(WorkflowStage stage);
-    void setProcessingReport(const QString& report);
+    void setProcessingReport(const QString& summary, const QString& details = {}, const QString& path = {});
+    void setAdjustmentPreviewAvailable(bool available);
     void refreshRecentResults();
 
 signals:
@@ -152,6 +158,27 @@ private:
                                       const QStringList* ignoredRaw,
                                       const QString* ignoredMaster) const;
 
+    // Session-only adjustments. Calibration sources and sequence-specific
+    // controls each have one owner, and are never copied into a preset file.
+    struct SceneDraft {
+        Preset values;
+        int presetIndex;
+        bool explicitMethod;
+        bool separate;
+        int maskMode;
+        QString maskPath;
+        int feather;
+        int groundMethod;
+        int groundDetail;
+        double grayX;
+        double grayY;
+    };
+    Preset currentPreset() const;
+    void saveDraft();
+    void restoreDraft(const SceneDraft& draft);
+    std::map<ProcessingScene, SceneDraft> m_drafts;
+    bool m_sceneInitialized = false;
+
     // 预设
     QWidget* m_presetBar = nullptr;
     QWidget* m_footerBar = nullptr;
@@ -159,7 +186,7 @@ private:
     QLabel* m_titleLabel = nullptr;
     QLabel* m_stageKicker = nullptr;
     QTabWidget* m_tabs = nullptr;
-    WorkflowStage m_activeWorkflowStage = WorkflowStage::Adjustment;
+    WorkflowStage m_activeWorkflowStage = WorkflowStage::Assets;
     ProcessingScene m_scene = ProcessingScene::Nightscape;
     QPropertyAnimation* m_stageAnimation = nullptr;
     QWidget* m_animatedPage = nullptr;
@@ -282,6 +309,15 @@ private:
     QWidget* m_outputGroup = nullptr;
     QWidget* m_processingReportGroup = nullptr;
     QLabel* m_processingReportLabel = nullptr;
+    QPlainTextEdit* m_reportDetails = nullptr;
+    QPushButton* m_detailsButton = nullptr;
+    QPushButton* m_revealOutput = nullptr;
+    QString m_deliveredPath;
+    QLabel* m_previewHint = nullptr;
+    QLabel* m_assetGuidance = nullptr;
+    QGroupBox* m_photoGroup = nullptr;
+    QLabel* m_photoName = nullptr;
+    QLabel* m_photoSettings = nullptr;
     QWidget* m_recentResultsGroup = nullptr;
     QListWidget* m_recentResultsList = nullptr;
     QPushButton* m_loadRecentResultBtn = nullptr;
@@ -298,6 +334,7 @@ private:
     QComboBox* m_skyGroundMode = nullptr;
     QLabel* m_skyGroundModeLabel = nullptr;
     QPushButton* m_detectMaskBtn = nullptr;
+    bool m_maskDetectionAvailable = true;
     QPushButton* m_importMaskBtn = nullptr;
     QLabel* m_maskPathLabel = nullptr;
     QSlider* m_featherSlider = nullptr;

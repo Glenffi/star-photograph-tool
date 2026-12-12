@@ -18,50 +18,25 @@ bool validPixelCount(int width, int height, size_t channels, size_t size) {
         && pixels * channels == size;
 }
 
-void previewDimensions(int width, int height, int maxLongSide, int& outWidth, int& outHeight) {
-    const int limit = std::max(1, maxLongSide);
-    const int longSide = std::max(width, height);
-    if (longSide <= limit) {
-        outWidth = width;
-        outHeight = height;
-        return;
-    }
-
-    const double scale = static_cast<double>(limit) / longSide;
-    outWidth = std::max(1, static_cast<int>(std::lround(width * scale)));
-    outHeight = std::max(1, static_cast<int>(std::lround(height * scale)));
-}
-
 std::pair<uint16_t, uint16_t> displayRange(std::vector<uint16_t>& samples) {
     if (samples.empty()) return {0, 65535};
 
     const size_t blackIndex = samples.size() / 100;       // 1st percentile
     const size_t whiteIndex = samples.size() * 995 / 1000; // 99.5th percentile
     std::nth_element(samples.begin(), samples.begin() + blackIndex, samples.end());
-    const uint16_t black = samples[blackIndex];
+    uint16_t black = samples[blackIndex];
     std::nth_element(samples.begin(), samples.begin() + whiteIndex, samples.end());
     uint16_t white = samples[whiteIndex];
 
     if (white <= black) {
         const auto range = std::minmax_element(samples.begin(), samples.end());
         white = *range.second;
-        if (white <= black) white = static_cast<uint16_t>(std::min(65535, black + 1));
+        if (white <= black) {
+            if (black == 65535) --black;
+            else white = black + 1;
+        }
     }
     return {black, white};
-}
-
-std::array<uint8_t, 65536> makeLut(uint16_t black, uint16_t white) {
-    std::array<uint8_t, 65536> lut{};
-    const double range = std::max(1, static_cast<int>(white) - static_cast<int>(black));
-    constexpr double stretch = 8.0;
-    const double denominator = std::asinh(stretch);
-
-    for (size_t i = 0; i < lut.size(); ++i) {
-        const double normalized = std::clamp((static_cast<double>(i) - black) / range, 0.0, 1.0);
-        const double mapped = std::asinh(normalized * stretch) / denominator;
-        lut[i] = static_cast<uint8_t>(std::lround(mapped * 255.0));
-    }
-    return lut;
 }
 
 template <typename SampleFn>
@@ -74,79 +49,133 @@ std::vector<uint16_t> collectSamples(size_t pixelCount, SampleFn sample) {
     return samples;
 }
 
-PreviewImage8 renderRgb16(const std::vector<uint16_t>& rgb,
-                          int width, int height,
-                          uint16_t black, uint16_t white,
-                          int maxLongSide) {
+template <size_t channels, typename SamplePixel>
+PreviewImage8 render16(const std::vector<uint16_t>& data, int width, int height,
+                       const PreviewToneMapper::TransferTable& table,
+                       int maxLongSide, SamplePixel samplePixel) {
     PreviewImage8 result;
-    if (!validPixelCount(width, height, 3, rgb.size()) || white <= black) {
+    if (!validPixelCount(width, height, channels, data.size())) {
         return result;
     }
-    result.blackPoint = black;
-    result.whitePoint = white;
-    const auto lut = makeLut(black, white);
-    previewDimensions(width, height, maxLongSide, result.width, result.height);
+    const auto [previewWidth, previewHeight] =
+        PreviewToneMapper::previewDimensions(width, height, maxLongSide);
+    result.width = previewWidth;
+    result.height = previewHeight;
     result.rgb.resize(static_cast<size_t>(result.width) * result.height * 3);
 
     for (int y = 0; y < result.height; ++y) {
-        const int sourceY = std::min(
-            height - 1,
-            static_cast<int>((static_cast<int64_t>(y) * height) / result.height));
+        const int sourceY = samplePixel(y, height, result.height);
         for (int x = 0; x < result.width; ++x) {
-            const int sourceX = std::min(
-                width - 1,
-                static_cast<int>((static_cast<int64_t>(x) * width) / result.width));
+            const int sourceX = samplePixel(x, width, result.width);
             const size_t source =
-                (static_cast<size_t>(sourceY) * width + sourceX) * 3;
+                (static_cast<size_t>(sourceY) * width + sourceX) * channels;
             const size_t target =
                 (static_cast<size_t>(y) * result.width + x) * 3;
-            result.rgb[target] = lut[rgb[source]];
-            result.rgb[target + 1] = lut[rgb[source + 1]];
-            result.rgb[target + 2] = lut[rgb[source + 2]];
+            result.rgb[target] = table[data[source]];
+            if constexpr (channels == 3) {
+                result.rgb[target + 1] = table[data[source + 1]];
+                result.rgb[target + 2] = table[data[source + 2]];
+            } else {
+                result.rgb[target + 1] = result.rgb[target];
+                result.rgb[target + 2] = result.rgb[target];
+            }
         }
     }
     return result;
 }
 
+int sourcePixelAtEdge(int previewPixel, int sourceLength, int previewLength) {
+    return static_cast<int>(
+        static_cast<int64_t>(previewPixel) * sourceLength / previewLength);
+}
+
 } // namespace
+
+std::pair<int, int> PreviewToneMapper::previewDimensions(int width, int height,
+                                                         int maxLongSide) {
+    const int limit = std::max(1, maxLongSide);
+    const int longSide = std::max(width, height);
+    if (longSide <= limit) return {width, height};
+
+    const double scale = static_cast<double>(limit) / longSide;
+    return {std::max(1, static_cast<int>(std::lround(width * scale))),
+            std::max(1, static_cast<int>(std::lround(height * scale)))};
+}
+
+int PreviewToneMapper::sourcePixelAtCenter(int previewPixel, int sourceLength,
+                                            int previewLength) {
+    return static_cast<int>(
+        (static_cast<int64_t>(previewPixel) * 2 + 1) * sourceLength /
+        (static_cast<int64_t>(previewLength) * 2));
+}
+
+const PreviewToneMapper::TransferTable& PreviewToneMapper::linearToSrgb8Table() {
+    static const TransferTable table = [] {
+        TransferTable values{};
+        for (size_t value = 0; value < values.size(); ++value) {
+            const float linear = static_cast<float>(value) / 65535.0f;
+            const float srgb = linear <= 0.0031308f
+                ? linear * 12.92f
+                : 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
+            values[value] = static_cast<uint8_t>(
+                std::clamp(static_cast<int>(srgb * 255.0f + 0.5f), 0, 255));
+        }
+        return values;
+    }();
+    return table;
+}
+
+PreviewToneMapper::TransferTable PreviewToneMapper::scientificStretchTable(
+    uint16_t black, uint16_t white) {
+    TransferTable table{};
+    const double range = std::max(1, static_cast<int>(white) - static_cast<int>(black));
+    constexpr double stretch = 8.0;
+    const double denominator = std::asinh(stretch);
+    for (size_t i = 0; i < table.size(); ++i) {
+        const double normalized = std::clamp(
+            (static_cast<double>(i) - black) / range, 0.0, 1.0);
+        const double mapped = std::asinh(normalized * stretch) / denominator;
+        table[i] = static_cast<uint8_t>(std::lround(mapped * 255.0));
+    }
+    return table;
+}
+
+PreviewImage8 PreviewToneMapper::mapSrgb16(const std::vector<uint16_t>& rgb,
+                                          int width, int height, int maxLongSide) {
+    return mapRgb16WithTransfer(rgb, width, height, linearToSrgb8Table(), maxLongSide);
+}
+
+PreviewImage8 PreviewToneMapper::mapSrgbMono16(const std::vector<uint16_t>& data,
+                                              int width, int height, int maxLongSide) {
+    return render16<1>(data, width, height, linearToSrgb8Table(), maxLongSide,
+                       sourcePixelAtCenter);
+}
+
+PreviewImage8 PreviewToneMapper::mapRgb16WithTransfer(
+    const std::vector<uint16_t>& rgb, int width, int height,
+    const TransferTable& table, int maxLongSide) {
+    return render16<3>(rgb, width, height, table, maxLongSide, sourcePixelAtCenter);
+}
 
 PreviewImage8 PreviewToneMapper::mapMono16(const std::vector<uint16_t>& data,
                                             int width,
                                             int height,
                                             int maxLongSide) {
-    PreviewImage8 result;
-    if (!validPixelCount(width, height, 1, data.size())) return result;
+    if (!validPixelCount(width, height, 1, data.size())) return {};
 
     const size_t pixelCount = static_cast<size_t>(width) * height;
     auto samples = collectSamples(pixelCount, [&](size_t i) { return data[i]; });
     const auto [black, white] = displayRange(samples);
+    auto result = render16<1>(data, width, height, scientificStretchTable(black, white),
+                               maxLongSide, sourcePixelAtEdge);
     result.blackPoint = black;
     result.whitePoint = white;
-    const auto lut = makeLut(black, white);
-    previewDimensions(width, height, maxLongSide, result.width, result.height);
-    result.rgb.resize(static_cast<size_t>(result.width) * result.height * 3);
-
-    for (int y = 0; y < result.height; ++y) {
-        const int sourceY = std::min(height - 1, static_cast<int>((static_cast<int64_t>(y) * height) / result.height));
-        for (int x = 0; x < result.width; ++x) {
-            const int sourceX = std::min(width - 1, static_cast<int>((static_cast<int64_t>(x) * width) / result.width));
-            const uint8_t value = lut[data[static_cast<size_t>(sourceY) * width + sourceX]];
-            const size_t target = (static_cast<size_t>(y) * result.width + x) * 3;
-            result.rgb[target] = value;
-            result.rgb[target + 1] = value;
-            result.rgb[target + 2] = value;
-        }
-    }
     return result;
 }
 
-PreviewImage8 PreviewToneMapper::mapRgb16(const std::vector<uint16_t>& rgb,
-                                           int width,
-                                           int height,
-                                           int maxLongSide) {
-    PreviewImage8 result;
-    if (!validPixelCount(width, height, 3, rgb.size())) return result;
-
+std::pair<uint16_t, uint16_t> PreviewToneMapper::rgbStretchRange(
+    const std::vector<uint16_t>& rgb, int width, int height) {
+    if (!validPixelCount(width, height, 3, rgb.size())) return {0, 65535};
     const size_t pixelCount = static_cast<size_t>(width) * height;
     auto samples = collectSamples(pixelCount, [&](size_t i) {
         const size_t base = i * 3;
@@ -154,13 +183,24 @@ PreviewImage8 PreviewToneMapper::mapRgb16(const std::vector<uint16_t>& rgb,
                                  + 4732U * rgb[base + 2];
         return static_cast<uint16_t>(luminance >> 16);
     });
-    const auto [black, white] = displayRange(samples);
-    return renderRgb16(rgb, width, height, black, white, maxLongSide);
+    return displayRange(samples);
+}
+
+PreviewImage8 PreviewToneMapper::mapRgb16(const std::vector<uint16_t>& rgb,
+                                           int width, int height, int maxLongSide) {
+    if (!validPixelCount(width, height, 3, rgb.size())) return {};
+    const auto [black, white] = rgbStretchRange(rgb, width, height);
+    return mapRgb16WithRange(rgb, width, height, black, white, maxLongSide);
 }
 
 PreviewImage8 PreviewToneMapper::mapRgb16WithRange(
     const std::vector<uint16_t>& rgb, int width, int height,
     uint16_t blackPoint, uint16_t whitePoint, int maxLongSide) {
-    return renderRgb16(rgb, width, height, blackPoint, whitePoint,
-                       maxLongSide);
+    if (whitePoint <= blackPoint) return {};
+    auto result = render16<3>(
+        rgb, width, height, scientificStretchTable(blackPoint, whitePoint),
+        maxLongSide, sourcePixelAtEdge);
+    result.blackPoint = blackPoint;
+    result.whitePoint = whitePoint;
+    return result;
 }

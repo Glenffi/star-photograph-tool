@@ -36,6 +36,6 @@ private:
     WorkflowStageButton* buttonFor(WorkflowStage stage) const;
 
     std::array<WorkflowStageButton*, 6> m_buttons{};
-    WorkflowStage m_currentStage = WorkflowStage::Adjustment;
+    WorkflowStage m_currentStage = WorkflowStage::Assets;
     ProcessingScene m_scene = ProcessingScene::Nightscape;
 };

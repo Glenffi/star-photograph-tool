@@ -1,3 +1,4 @@
+#include "IsolatedSettings.h"
 #include "app/MainWindow.h"
 #include "i18n/AppLocalization.h"
 #include "ui/ParamsPanel.h"
@@ -30,26 +31,17 @@
 #include <QStackedWidget>
 #include <QStatusBar>
 #include <QTimer>
+#include <QSlider>
+#include <QLabel>
+#include <QPushButton>
+#include <QInputDialog>
+#include <QPlainTextEdit>
 #include <QUrl>
-
-#ifdef Q_OS_WIN
-#include <QUuid>
-#include <qt_windows.h>
-#endif
 
 #include <functional>
 #include <iostream>
 #include <stdexcept>
 #include <utility>
-
-#if defined(Q_OS_MACOS) && defined(QT_SHARED)
-// Redirect explicit settings constructors in this test executable only.
-// CFPreferences does not respect QSettings::setPath(NativeFormat) on macOS.
-QT_BEGIN_NAMESPACE
-QSettings::QSettings(const QString& organization, const QString& application, QObject* parent)
-    : QSettings(IniFormat, UserScope, organization, application, parent) {}
-QT_END_NAMESPACE
-#endif
 
 namespace {
 
@@ -77,63 +69,24 @@ bool waitFor(const std::function<bool()>& condition) {
     return condition();
 }
 
-#ifdef Q_OS_WIN
-class TestRegistry {
-public:
-    void install() {
-        m_name = (QStringLiteral("Software\\NebulensWindowTests-") +
-                  QUuid::createUuid().toString(QUuid::WithoutBraces)).toStdWString();
-        check(RegCreateKeyExW(HKEY_CURRENT_USER, m_name.c_str(), 0, nullptr,
-                              REG_OPTION_NON_VOLATILE, KEY_ALL_ACCESS, nullptr,
-                              &m_key, nullptr) == ERROR_SUCCESS,
-              "Cannot create an isolated settings key");
-        m_user = RegOverridePredefKey(HKEY_CURRENT_USER, m_key) == ERROR_SUCCESS;
-        m_system = RegOverridePredefKey(HKEY_LOCAL_MACHINE, m_key) == ERROR_SUCCESS;
-        check(m_user && m_system, "Cannot isolate the native settings registry");
-    }
-
-    ~TestRegistry() {
-        if (m_system) RegOverridePredefKey(HKEY_LOCAL_MACHINE, nullptr);
-        if (m_user) RegOverridePredefKey(HKEY_CURRENT_USER, nullptr);
-        if (m_key) {
-            RegCloseKey(m_key);
-            RegDeleteTreeW(HKEY_CURRENT_USER, m_name.c_str());
-        }
-    }
-
-private:
-    std::wstring m_name;
-    HKEY m_key = nullptr;
-    bool m_user = false;
-    bool m_system = false;
-};
-#endif
-
-void configureSettings(const QDir& root) {
-    const QString user = root.filePath("user-settings");
-    for (const auto format : {QSettings::IniFormat, QSettings::NativeFormat}) {
-        QSettings::setPath(format, QSettings::UserScope, user);
-        QSettings::setPath(format, QSettings::SystemScope, root.filePath("system-settings"));
-    }
-#ifndef Q_OS_WIN
-    check(QSettings("StarProcessor", "App").fileName().startsWith(user + '/'),
-          "Application preferences are not isolated");
-#endif
-    QSettings::setDefaultFormat(QSettings::IniFormat);
+void configureSettings(const test::IsolatedSettings& isolatedSettings) {
     QCoreApplication::setOrganizationName("StarProcessor");
     QCoreApplication::setApplicationName("StarProcessor");
     QCoreApplication::setApplicationVersion(STARPROCESSOR_VERSION);
     // A fresh timestamp keeps automatic update checks out of these local tests.
     QSettings settings;
+    isolatedSettings.verify(settings);
     settings.setValue("updates/lastCheckUtc", QDateTime::currentDateTimeUtc());
     settings.sync();
     check(settings.status() == QSettings::NoError, "Cannot isolate update check settings");
 }
 
-QDir prepareOutput(const QDir& root, const char* name) {
+QDir prepareOutput(const QDir& root, const test::IsolatedSettings& isolatedSettings,
+                   const char* name) {
     const QDir output(root.filePath(QString::fromLatin1(name)));
     check(QDir().mkpath(output.absolutePath()), "Cannot create output fixture directory");
     QSettings settings("StarProcessor", "App");
+    isolatedSettings.verify(settings);
     settings.clear();
     settings.setValue("outputPath", output.absolutePath());
     settings.setValue("outputFormat", "tiff16");
@@ -203,8 +156,8 @@ struct Workspace {
     PreviewPanel& preview = child<PreviewPanel>(window);
     ParamsPanel& params = child<ParamsPanel>(window);
     WorkflowRail& workflow = child<WorkflowRail>(window);
-    QAction& start = menuAction(window, translate(u8"\u5f00\u59cb\u5904\u7406"));
-    QAction& save = menuAction(window, translate(u8"\u5bfc\u51fa\u7ed3\u679c"));
+    QAction& start = menuAction(window, translate(u8"\u5904\u7406\u5e76\u4fdd\u5b58"));
+    QAction& save = menuAction(window, translate(u8"\u53e6\u5b58\u4e00\u4efd"));
     QAction& clear = menuAction(window, translate(u8"\u6e05\u7a7a\u9879\u76ee"));
 
     Workspace() {
@@ -235,8 +188,8 @@ void checkNoRetiredEntrypoints(const Workspace& workspace) {
     }
 }
 
-void testSceneWorkspace(const QDir& root) {
-    const auto output = prepareOutput(root, "scene-output");
+void testSceneWorkspace(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const auto output = prepareOutput(root, isolatedSettings, "scene-output");
     const QStringList sources{root.filePath("first.dng"), root.filePath("second.dng")};
     {
         Workspace w;
@@ -295,8 +248,147 @@ void testSceneWorkspace(const QDir& root) {
     }
 }
 
-void testOutputAndHistory(const QDir& root) {
-    const QDir output = prepareOutput(root, "delivery-output");
+void testExcludedSelection(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const QDir output = prepareOutput(root, isolatedSettings, "excluded-output");
+    Workspace w;
+    w.chooseScene(ProcessingScene::SingleFrame);
+    const QStringList files{root.filePath("first.dng"), root.filePath("second.dng")};
+    check(drop(w.window, files), "Drop both RAWs");
+    selectSource(w.project, files.last());
+    auto space = [&] {
+        w.window.setFocus();
+        QKeyEvent press(QEvent::KeyPress, Qt::Key_Space, Qt::NoModifier);
+        QApplication::sendEvent(&w.window, &press);
+    };
+    space();
+    check(w.project.currentFilePath() == files.last() &&
+              w.project.includedFilePaths() == QStringList{files.first()} &&
+              !w.start.isEnabled() && !w.save.isEnabled(),
+          "Never substitute the first included photo for an excluded selection");
+    w.start.trigger();
+    check(!w.window.findChild<ProcessingWorker*>() && output.entryList(QDir::Files).isEmpty(),
+          "Excluded selection must not create an output");
+    space();
+    check(w.start.isEnabled(), "Restoring the selected photo should allow processing");
+    w.start.trigger();
+    auto& worker = child<ProcessingWorker>(w.window);
+    check(worker.wait(30000) && worker.errorString().isEmpty() &&
+              worker.selectedReferenceFrame() == files.last() && QFileInfo::exists(worker.outputFile()),
+          "Restoring a frame must process exactly that RAW");
+    check(waitFor([&] {return w.save.isEnabled();}), "Successful single frame must unlock export");
+}
+
+void pressStage(Workspace& w, WorkflowStage stage) {
+    const auto buttons = w.workflow.findChildren<QAbstractButton*>(QString(), Qt::FindDirectChildrenOnly);
+    auto* button = buttons.at(static_cast<int>(stage));
+    check(button->isVisible() && button->isEnabled(), "Requested inspector page must be available");
+    button->click();
+    QApplication::processEvents();
+    check(w.workflow.currentStage() == stage, "Inspector navigation failed");
+}
+
+void testDraftAndPreset(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    prepareOutput(root, isolatedSettings, "draft-output");
+    Workspace w;
+    check(w.workflow.currentStage() == WorkflowStage::Assets, "Fresh project must start with the inputs");
+    check(drop(w.window, {root.filePath("first.dng"),root.filePath("second.dng")}) &&
+          waitFor([&]{return !w.preview.currentImage().isNull();}), "No source preview");
+    pressStage(w, WorkflowStage::Stacking);
+    auto& method = child<QComboBox>(w.params, "stackAlgorithm");
+    auto& exposure = child<QSlider>(w.params, "exposureSlider");
+    QKeyEvent next(QEvent::KeyPress, Qt::Key_Down, Qt::NoModifier);
+    QApplication::sendEvent(&method, &next);
+    check(w.params.stackMethod() == "average", "Select mean");
+    pressStage(w, WorkflowStage::Adjustment);
+    for (int i = 0; i < 10; ++i) {
+        QKeyEvent increment(QEvent::KeyPress, Qt::Key_Right, Qt::NoModifier);
+        QApplication::sendEvent(&exposure, &increment);
+    }
+    check(exposure.value()==10 && child<QLabel>(w.params,"adjustmentPreviewHint").isVisible(),
+          "A camera preview must explain why adjustments are pending");
+    auto& save = child<QPushButton>(w.params, "savePresetButton");
+    QTimer dialogs;
+    bool entered=false, confirmed=false;
+    QObject::connect(&dialogs,&QTimer::timeout,[&]{
+        if (auto* name = qobject_cast<QInputDialog*>(QApplication::activeModalWidget())) {
+            entered = true;
+            name->setTextValue("Natural foreground");
+            name->accept();
+        } else if (auto* confirmation = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) {
+            confirmed = true;
+            confirmation->accept();
+        }
+    });
+    dialogs.start(15);
+    save.click();
+    dialogs.stop();
+    check(entered && confirmed && w.params.stackMethod() == "average" && exposure.value()==10,
+          "Saving a preset must not change the algorithm or exposure");
+    w.chooseScene(ProcessingScene::StarTrail);
+    check(exposure.value()==0, "A new scene must have its own first-visit defaults");
+    w.chooseScene(ProcessingScene::Nightscape);
+    check(w.workflow.currentStage()==WorkflowStage::Adjustment && exposure.value()==10 &&
+          w.params.stackMethod()=="average","Scene round-trip must recover the adjustment page and draft");
+    auto& presets = child<QComboBox>(w.params,"adjustmentPresets");
+    QKeyEvent builtin(QEvent::KeyPress, Qt::Key_Home, Qt::NoModifier);
+    QApplication::sendEvent(&presets,&builtin);
+    QApplication::sendEvent(&presets,&next);
+    check(w.params.stackMethod()=="median","Built-in should restore suggested method");
+    QKeyEvent custom(QEvent::KeyPress, Qt::Key_End, Qt::NoModifier);
+    QApplication::sendEvent(&presets,&custom);
+    check(presets.currentText()=="Natural foreground" && w.params.stackMethod()=="average" && exposure.value()==10,
+          "Explicit preset must win over automatic recommendation");
+    w.chooseScene(ProcessingScene::SkyGround);
+    pressStage(w,WorkflowStage::Adjustment);
+    child<QPushButton>(w.params, "restoreDefaultsButton").click();
+    check(w.params.skyGroundSeparationEnabled(),"Reset adjustment must not disable the scene");
+}
+
+void testZeroSkyPairs(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const QDir output = prepareOutput(root, isolatedSettings, "confirmation-output");
+    Workspace w;
+    w.chooseScene(ProcessingScene::Timelapse);
+    check(drop(w.window, {root.filePath("ground-0.dng"), root.filePath("ground-1.dng"),
+                          root.filePath("ground-2.dng")}), "Drop horizon fixtures");
+    auto& report = child<QLabel>(w.params, "deliverySummary");
+    auto& details = child<QPlainTextEdit>(w.params, "deliveryDetails");
+    int prompts = 0;
+    bool valid = true;
+    QTimer answer;
+    QObject::connect(&answer, &QTimer::timeout, [&] {
+        auto* prompt = qobject_cast<QMessageBox*>(QApplication::activeModalWidget());
+        if (!prompt) return;
+        ++prompts;
+        auto* cancel = prompt->button(QMessageBox::Cancel);
+        valid &= cancel && prompt->defaultButton() == cancel &&
+                 output.entryList(QDir::Dirs|QDir::NoDotAndDotDot).isEmpty();
+        for (auto* button : prompt->buttons()) {
+            if ((prompts == 1 && button == cancel) ||
+                (prompts == 2 && prompt->buttonRole(button) == QMessageBox::AcceptRole)) {
+                button->click();
+                return;
+            }
+        }
+        valid = false;
+        prompt->reject();
+    });
+    answer.start(10);
+    w.start.trigger();
+    check(waitFor([&] {return prompts==1 && w.scenes.isEnabled();}) && valid && !w.save.isEnabled() &&
+          output.entryList(QDir::Dirs|QDir::NoDotAndDotDot).isEmpty(), "Cancel must not publish a sequence");
+    const QString incomplete = report.text();
+    w.start.trigger();
+    check(waitFor([&] {return prompts>=2 && w.preview.isShowingResult() && w.scenes.isEnabled();}) &&
+          valid && prompts==2 && !w.save.isEnabled() && report.text()!=incomplete &&
+          report.text().contains(translate(" · 仅地景降噪，天空未对齐")) &&
+          details.toPlainText().contains("ground-2.dng"), "Ground-only delivery must be explicitly approved and reported");
+    const auto dirs=output.entryList(QDir::Dirs|QDir::NoDotAndDotDot);
+    check(dirs.size()==1 && QDir(output.filePath(dirs.first())).entryList({"*.tiff"},QDir::Files).size()==3,
+          "Explicit ground-only operation must write exactly three frames");
+}
+
+void testOutputAndHistory(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const QDir output = prepareOutput(root, isolatedSettings, "delivery-output");
     Workspace w;
     w.chooseScene(ProcessingScene::SingleFrame);
     check(drop(w.window, {root.filePath("first.dng")}), "Could not import a local RAW");
@@ -313,9 +405,13 @@ void testOutputAndHistory(const QDir& root) {
     check(waitFor([&] { return w.save.isEnabled() && w.preview.isShowingResult(); }),
           "The completed output must unlock the window and show the current image");
 
+    const auto currentImage = w.preview.currentImage();
     w.window.loadStartupHistory(path);
     check(waitFor([&] { return w.preview.isShowingHistoryResult(); }) && !w.save.isEnabled(),
           "Historical output must load asynchronously as read-only");
+    check(currentImage.convertToFormat(QImage::Format_RGB888) ==
+          w.preview.currentImage().convertToFormat(QImage::Format_RGB888),
+          "Current and reopened TIFF must have matching display pixels");
     menuAction(w.window, translate(u8"\u8fd4\u56de\u5f53\u524d\u7ed3\u679c")).trigger();
     check(!w.preview.isShowingHistoryResult() && w.save.isEnabled(),
           "Returning to the current session must restore export eligibility");
@@ -338,8 +434,48 @@ void testOutputAndHistory(const QDir& root) {
           "Re-export must report the actual saved path and preserve the previous file");
 }
 
-void testQueuedCompletion(const QDir& root) {
-    const QDir output = prepareOutput(root, "queued-output");
+void testCancelAndStaleDelivery(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const QDir output = prepareOutput(root, isolatedSettings, "cancel-output");
+    Workspace w;
+    const QString input = root.filePath("replacement.dng");
+    check(QFile::copy(root.filePath("first.dng"), input), "Prepare a replaceable RAW");
+    check(drop(w.window, {input, root.filePath("second.dng")}), "Import cancellation inputs");
+    pressStage(w, WorkflowStage::Stacking);
+    const auto toggle = [&] {
+        QKeyEvent event(QEvent::KeyPress, Qt::Key_Return, Qt::ControlModifier);
+        QApplication::sendEvent(&w.window, &event);
+    };
+    toggle();
+    check(!w.scenes.isEnabled() && w.start.isEnabled(), "Processing must keep the cancel shortcut active");
+    toggle();
+    check(waitFor([&]{return w.scenes.isEnabled();}) && !w.save.isEnabled() &&
+              output.entryList(QDir::Files).isEmpty() &&
+              child<QLabel>(w.params,"deliverySummary").text()==translate("本次处理已取消"),
+          "Immediate keyboard cancellation must leave an explicit report and no output");
+    w.chooseScene(ProcessingScene::SingleFrame);
+    child<QAbstractButton>(w.toolbar,"projectProcessButton").click();
+    check(waitFor([&]{return w.save.isEnabled();}), "Single frame did not publish after cancellation");
+    const QImage result = w.preview.currentImage();
+    w.chooseScene(ProcessingScene::StarTrail);
+    check(!w.save.isEnabled() && !w.preview.isShowingResult(), "A different scene must not inherit the result");
+    w.chooseScene(ProcessingScene::SingleFrame);
+    check(w.preview.isShowingResult() && result == w.preview.currentImage() && w.save.isEnabled(),
+          "Returning to the original scene should recover its exact active result");
+    QFile source(input);
+    check(source.open(QIODevice::ReadWrite) &&
+              source.setFileTime(QDateTime::currentDateTimeUtc().addSecs(120), QFileDevice::FileModificationTime),
+          "Update timestamp of the test-only source");
+    source.close();
+    QTimer::singleShot(0, &w.window, [] {
+        if (auto* dialog = qobject_cast<QMessageBox*>(QApplication::activeModalWidget())) dialog->accept();
+    });
+    w.save.trigger();
+    check(!w.save.isEnabled() && !w.window.findChild<ExportWorker*>() &&
+              output.entryList(QDir::Files).size()==1, "Same-path replacements must not re-export stale pixels");
+}
+
+void testQueuedCompletion(const QDir& root, const test::IsolatedSettings& isolatedSettings) {
+    const QDir output = prepareOutput(root, isolatedSettings, "queued-output");
     Workspace w;
     w.chooseScene(ProcessingScene::SingleFrame);
     const QStringList sources{root.filePath("first.dng"), root.filePath("second.dng")};
@@ -373,19 +509,20 @@ int main(int argc, char* argv[]) {
         const QDir root(app.arguments().at(1));
         check(QDir::fromNativeSeparators(qEnvironmentVariable("HOME")) == root.filePath("home"),
               "Run through WindowFlowTests.py to isolate the desktop settings");
-#ifdef Q_OS_WIN
-        TestRegistry registry;
-        registry.install();
-#endif
-        configureSettings(root);
+        const test::IsolatedSettings isolatedSettings;
+        configureSettings(isolatedSettings);
         AppLocalization::setPreferredLanguage(QString::fromLatin1(AppLocalization::kEnglish));
         AppLocalization::install(app);
         for (const auto& test : {
                  std::make_pair("Scene toolbar, RAW round-trip, reference and restart", testSceneWorkspace),
+                 std::make_pair("No implicit source substitution", testExcludedSelection),
+                 std::make_pair("Scene drafts and preset selection", testDraftAndPreset),
+                 std::make_pair("No implicit ground-only processing", testZeroSkyPairs),
                  std::make_pair("Real output and asynchronous history", testOutputAndHistory),
+                 std::make_pair("Cancel shortcut and same-path replacement", testCancelAndStaleDelivery),
                  std::make_pair("Queued completion does not publish stale preview", testQueuedCompletion),
              }) {
-            test.second(root);
+            test.second(root, isolatedSettings);
             std::cout << "PASS: " << test.first << '\n';
         }
     } catch (const std::exception& error) {

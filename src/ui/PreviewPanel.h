@@ -1,6 +1,7 @@
 #pragma once
 
 #include "ViewStateStore.h"
+#include "core/PreviewToneMapper.h"
 
 #include <QWidget>
 #include <QImage>
@@ -11,6 +12,7 @@
 
 #include <atomic>
 #include <cstdint>
+#include <memory>
 #include <vector>
 
 class QScrollArea;
@@ -18,6 +20,7 @@ class QLabel;
 class QPushButton;
 class QTimer;
 class QButtonGroup;
+class QPainter;
 class QSlider;
 class QVariantAnimation;
 
@@ -39,6 +42,10 @@ public:
     void loadRgb16BitImage(const std::vector<uint16_t>& rgb, int w, int h); // 加载 16-bit RGB 并 tone mapping
     void loadRgb16BitImage(const std::vector<uint16_t>& rgb, int w, int h,
                            const QString& contentKey);
+    // Attach the existing full-resolution buffer to its next RGB load.
+    // An empty source clears the current attachment as well as any pending one.
+    void setFullResolutionSource(std::shared_ptr<const std::vector<uint16_t>> rgb,
+                                 int w, int h);
     void loadRgb16BitComparison(const QImage& before,
                                 const std::vector<uint16_t>& afterRgb,
                                 int w, int h,
@@ -63,6 +70,7 @@ public:
 
     void setInfo(const QString& info);           // 底部信息栏文字
     void setResultLabel(const QString& label);   // 持久显示结果/快速预览状态
+    void setSamplingAvailable(bool available);
     void setPointSelectionActive(bool active);
     void setSelectedPoint(double normalizedX, double normalizedY);
     void clearSelectedPoint();
@@ -80,6 +88,9 @@ public:
     void setComparisonImages(const QImage& before, const QImage& after);
     bool hasComparison() const;
     bool isShowingResult() const;
+    bool isShowingSource(const QString& path) const {
+        return !path.isEmpty() && path == m_currentFilePath && !m_currentImage.isNull();
+    }
     bool isShowingHistoryResult() const {
         return m_currentContentKey.startsWith(QStringLiteral("history:"));
     }
@@ -132,6 +143,7 @@ private slots:
     void resetGroundHints();
 
 private:
+    class ImageLabel;
     void setupUI();
     void setupEmptyState();
     void setupImageView();
@@ -149,6 +161,21 @@ private:
     void updateComparisonButtons();
     void updateImageCursor();
     void setMaskOverlayVisible(bool visible);
+    void clearFullResolutionSource();
+    void attachFullResolutionSource(const std::vector<uint16_t>& data, QSize size);
+    void toggleScientificStretch(bool enabled);
+    void clearScientificStretch();
+    void updateScientificStretchButton();
+    const PreviewToneMapper::TransferTable& displayTransfer() const;
+    bool inspectingOriginalPixels() const;
+    QPoint sourcePixelAt(const QPointF& labelPosition) const;
+    void paintOriginalPixels(QPainter& painter, const QRect& exposed) const;
+    void drawSelectedPoint(QPainter& painter) const;
+    QPointF normalizedImagePoint(const QPointF& viewportPoint) const;
+    void anchorImagePoint(const QPointF& normalized, const QPointF& viewportPoint);
+    QPointF inspectionCenter() const;
+    void restoreInspectionCenter(const QPointF& center);
+    void stopZoomAnimation();
     void setZoomAnchored(double zoom, const QPointF& viewportAnchor);
     void animateZoomTo(double zoom, const QPointF& viewportAnchor);
     QPointF viewportCenter() const;
@@ -159,6 +186,7 @@ private:
     double fitZoomForViewport() const;
     bool imageSampleAt(const QPoint& labelPosition, const QImage*& image,
                        int& x, int& y) const;
+    std::optional<QPointF> normalizedSampleAt(const QPointF& labelPosition) const;
     bool maskPositionAt(const QPoint& labelPosition, QPoint& maskPoint) const;
     bool hasMaskData() const;
     void rebuildMaskOverlay();
@@ -189,13 +217,16 @@ private:
     QLabel* m_resultSummaryLabel = nullptr;
     QTimer* m_resultSummaryTimer = nullptr;
     QScrollArea* m_scrollArea = nullptr;
-    QLabel* m_imageLabel = nullptr;
+    ImageLabel* m_imageLabel = nullptr;
     QWidget* m_imageContainer = nullptr;
 
     // 顶部工具栏
     QWidget* m_topBar = nullptr;
+    QWidget* m_zoomTools = nullptr;
+    QWidget* m_inspectionTools = nullptr;
     QPushButton* m_fitBtn = nullptr;
     QPushButton* m_zoom100Btn = nullptr;
+    QPushButton* m_scientificStretchBtn = nullptr;
     QPushButton* m_beforeAfterBtn = nullptr;
     QPushButton* m_infoBtn = nullptr;
     QPushButton* m_zoomInBtn = nullptr;
@@ -204,6 +235,7 @@ private:
     QLabel* m_resultStateLabel = nullptr;
     QPushButton* m_maskOverlayBtn = nullptr;
     QWidget* m_maskEditControls = nullptr;
+    QWidget* m_maskLegend = nullptr;
     QPushButton* m_maskBrushBtn = nullptr;
     QPushButton* m_maskUndoBtn = nullptr;
     QPushButton* m_maskResetBtn = nullptr;
@@ -221,10 +253,19 @@ private:
     // 底部信息栏
     QWidget* m_bottomBar = nullptr;
     QLabel* m_bottomInfo = nullptr;
+    QLabel* m_bottomFileName = nullptr;
     QLabel* m_mouseInfo = nullptr;
 
     // 数据
     QImage m_currentImage;
+    std::shared_ptr<const std::vector<uint16_t>> m_pendingFullResolution;
+    QSize m_pendingFullResolutionSize;
+    std::shared_ptr<const std::vector<uint16_t>> m_fullResolution;
+    QSize m_fullResolutionSize;
+    std::unique_ptr<PreviewToneMapper::TransferTable> m_scientificStretch;
+    QImage m_scientificImage;
+    QSizeF m_renderedImageSize;
+    std::optional<QPointF> m_unreachableInspectionCenter;
     QString m_resultLabel;
     QImage m_beforeImage;
     QImage m_afterImage;

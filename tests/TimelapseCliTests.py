@@ -63,12 +63,13 @@ def pack_ifd(tags, offset):
     return entries + bytes(4) + payload
 
 
-def star_field(shift):
+def star_field(shift, with_stars=True, with_horizon=True):
     sky = array("H", (1100 + x // 5 for x in range(WIDTH)))
     ground = array("H", (350 + int(85 * math.cos(x / 13)) for x in range(WIDTH)))
-    pixels = sky * 280 + ground * (HEIGHT - 280)
+    pixels = sky * 280 + ground * (HEIGHT - 280) if with_horizon else sky * HEIGHT
     rng = random.Random(781)
-    for y in range(19, 265, 29):
+    star_rows = range(19, 265, 29) if with_stars else ()
+    for y in star_rows:
         for x in range(18, 494, 37):
             sx = x + rng.randint(-7, 7) + shift
             sy = y + rng.randint(-7, 7) + shift // 2
@@ -83,7 +84,8 @@ def star_field(shift):
     return pixels.tobytes()
 
 
-def write_dng(path, capture_second, shift, orientation):
+def write_dng(path, capture_second, shift, orientation, *, with_stars=True,
+              with_horizon=True):
     # Single uncompressed little-endian TIFF strip with an RGGB mosaic.
     tags = {
         254: u32(0), 256: u32(WIDTH), 257: u32(HEIGHT), 258: u16(16),
@@ -108,7 +110,7 @@ def write_dng(path, capture_second, shift, orientation):
     tags[273] = u32(exif_offset + len(exif_ifd))
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_bytes(b"II" + struct.pack("<HI", 42, 8) + pack_ifd(tags, 8) +
-                     exif_ifd + star_field(shift))
+                     exif_ifd + star_field(shift, with_stars, with_horizon))
 
 
 def write_fixtures(root, orientation=1):
@@ -149,6 +151,7 @@ def check_order(report, source, expected_names, reference_index, timelapse=False
             output_names.append(f"{index + 1:04d}_{path.stem}_denoised.tiff")
         else:
             assert "outputNumber" not in frame, frame
+            assert "skyNeighborCount" not in frame, frame
     if timelapse:
         actual_names = sorted(p.name for p in Path(report["outputFile"]).glob("*.tiff"))
         assert actual_names == output_names, (actual_names, output_names)
@@ -157,6 +160,64 @@ def check_order(report, source, expected_names, reference_index, timelapse=False
         assert report["previewSaved"], report["previewFile"]
         assert not report["stretchEnabled"], report["stretchEnabled"]
         assert not report["automaticLensChromaticAberrationEnabled"], report
+
+
+def check_sky_neighbors(report, counts):
+    assert [frame["skyNeighborCount"] for frame in report["frameQuality"]] == counts
+
+
+def check_no_timelapse_outputs(report):
+    for frame in report["frameQuality"]:
+        assert "outputNumber" not in frame and "skyNeighborCount" not in frame, frame
+    assert report["processedFrames"] == 0 and not report["outputFile"]
+
+
+def check_alignment_failures(runner, root):
+    partial = root / "partial"
+    ground_only = root / "ground-only"
+    featureless = root / "featureless"
+    names = [f"frame{index + 1}.dng" for index in range(3)]
+    for index, name in enumerate(names):
+        write_dng(partial / name, 10 + index, index, 1, with_stars=index < 2)
+        write_dng(ground_only / name, 10 + index, index, 1, with_stars=False)
+        write_dng(featureless / name, 10 + index, index, 1,
+                  with_stars=False, with_horizon=False)
+
+    report = load_report(runner, partial, root / "partial-out", "--timelapse")
+    check_order(report, partial, names, 1, timelapse=True)
+    check_sky_neighbors(report, [1, 1, 0])
+    assert report["timelapseAlignedPairs"] == 2
+    assert not report["timelapseNeedsGroundOnlyConfirmation"]
+
+    report = load_report(runner, ground_only, root / "confirmation-out", "--timelapse",
+                         expect_success=False)
+    check_no_timelapse_outputs(report)
+    assert report["timelapseAlignedPairs"] == 0
+    assert report["timelapseNeedsGroundOnlyConfirmation"]
+    assert not report["timelapseGroundProtectionDegraded"]
+    assert not list((root / "confirmation-out").glob("*_timelapse-*"))
+
+    report = load_report(runner, ground_only, root / "ground-only-out", "--timelapse",
+                         "--allow-ground-only")
+    check_order(report, ground_only, names, 1, timelapse=True)
+    check_sky_neighbors(report, [0, 0, 0])
+    assert report["timelapseAlignedPairs"] == 0
+    assert report["skyGroundMaskSource"] in ("timelapse-auto-preview", "timelapse-auto-linear")
+    assert 0 < report["skyGroundSkyFraction"] < 1
+    assert report["timelapseAllowGroundOnly"]
+    assert not report["timelapseNeedsGroundOnlyConfirmation"]
+    assert not report["timelapseGroundProtectionDegraded"]
+
+    for source, output_name, options, degraded in (
+        (ground_only, "ground-disabled-out", ("--timelapse-no-ground",), False),
+        (featureless, "ground-degraded-out", (), True),
+    ):
+        report = load_report(runner, source, root / output_name, "--timelapse",
+                             "--allow-ground-only", *options, expect_success=False)
+        check_no_timelapse_outputs(report)
+        assert report["timelapseAlignedPairs"] == 0
+        assert not report["timelapseNeedsGroundOnlyConfirmation"]
+        assert report["timelapseGroundProtectionDegraded"] == degraded
 
 
 def run_tests(runner, root):
@@ -186,14 +247,15 @@ def run_tests(runner, root):
     report = load_report(runner, timed, root / "budget-out", "--timelapse",
                          "--memory-budget-mib", "1", *slice_args, expect_success=False)
     assert tuple(frame["file"] for frame in report["frameQuality"]) == ordered_slice
-    assert all("outputNumber" not in frame for frame in report["frameQuality"])
-    assert report["processedFrames"] == 0 and not report["outputFile"]
+    check_no_timelapse_outputs(report)
 
     report = load_report(runner, timed, root / "timed-out", "--timelapse",
                          "--timelapse-window", "3", "--timelapse-no-ground",
                          "--reference-index", "-1", "--no-photometric-normalization",
                          *slice_args)
     check_order(report, timed, ordered_slice, 2, timelapse=True)
+    check_sky_neighbors(report, [1, 2, 2, 1])
+    assert report["timelapseAlignedPairs"] == 6
     assert report["requestedReferenceIndex"] == -1
     assert not report["photometricNormalizationEnabled"]
 
@@ -202,6 +264,15 @@ def run_tests(runner, root):
     check_order(report, mixed, ("frame2.dng", "nested/frame2.dng", "frame3.dng",
                                "frame10.dng"), 2, timelapse=True)
     assert report["skyGroundFeatherRadius"] == 4
+
+    report = load_report(runner, timed, root / "strength-zero-out", "--timelapse",
+                         "--timelapse-window", "3", "--timelapse-strength", "0",
+                         *slice_args)
+    check_sky_neighbors(report, [0, 0, 0, 0])
+    assert report["timelapseAlignedPairs"] == 6
+    assert not report["timelapseNeedsGroundOnlyConfirmation"]
+
+    check_alignment_failures(runner, root)
 
     report = load_report(runner, timed, root / "trail-out", "--star-trail",
                          "--star-trail-no-ground-protection", *slice_args)

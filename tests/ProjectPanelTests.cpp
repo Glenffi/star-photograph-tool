@@ -4,6 +4,7 @@
 
 #include <QAction>
 #include <QApplication>
+#include <QContextMenuEvent>
 #include <QDateTime>
 #include <QDragEnterEvent>
 #include <QDropEvent>
@@ -15,7 +16,9 @@
 #include <QLabel>
 #include <QMenu>
 #include <QMimeData>
+#include <QMouseEvent>
 #include <QScrollArea>
+#include <QScrollBar>
 #include <QString>
 #include <QTemporaryDir>
 #include <QTimer>
@@ -128,21 +131,157 @@ FileCard* visibleCard(ProjectPanel& panel, const QString& path) {
     return nullptr;
 }
 
-void pinFromContextMenu(ProjectPanel& panel, FileCard* card) {
+void click(QWidget* widget, const QPoint& position) {
+    const QPoint global = widget->mapToGlobal(position);
+    QMouseEvent press(QEvent::MouseButtonPress, position, global,
+                      Qt::LeftButton, Qt::LeftButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &press);
+    QMouseEvent release(QEvent::MouseButtonRelease, position, global,
+                        Qt::LeftButton, Qt::NoButton, Qt::NoModifier);
+    QApplication::sendEvent(widget, &release);
+}
+
+void useContextAction(ProjectPanel& panel, FileCard* card, const QString& text) {
     auto* menu = panel.findChild<QMenu*>();
     check(menu, "The filmstrip should provide a context menu");
-    QTimer::singleShot(0, menu, [menu] {
+    QTimer::singleShot(0, menu, [menu, text] {
         for (QAction* action : menu->actions()) {
-            if (action->text() == QString::fromUtf8("设为参考帧")) {
-                check(action->isEnabled(), "Pin should be enabled for a non-reference frame");
-                action->trigger();
+            if (action->text() == text) {
+                check(action->isEnabled(), "The context action should be enabled");
+                click(menu, menu->actionGeometry(action).center());
                 menu->close();
                 return;
             }
         }
-        check(false, "The context menu should provide the reference action");
+        check(false, "The context menu should provide the requested action");
     });
-    card->customContextMenuRequested(card->rect().center());
+    const QPoint position = card->rect().center();
+    QContextMenuEvent context(QContextMenuEvent::Mouse, position, card->mapToGlobal(position));
+    QApplication::sendEvent(card, &context);
+}
+
+void checkFilmstripPresentation() {
+    QTemporaryDir directory;
+    check(directory.isValid(), "Filmstrip presentation fixture needs a writable directory");
+    const QString first = directory.filePath("Milky_Way_Outpost_East_0000841.ARW");
+    const QString second = directory.filePath("Milky_Way_Outpost_East_0000842.ARW");
+    ProjectPanel panel;
+    panel.resize(350, StyleTokens::Layout::kFilmstripHeight);
+    panel.show();
+    panel.addFiles({first, second});
+    QImage preview(120, 80, QImage::Format_RGB32);
+    preview.fill(QColor(184, 141, 104));
+    panel.applyPreviewData(first, preview, 6400, 20, 2.8, 24);
+
+    auto* firstCard = visibleCard(panel, first);
+    auto* secondCard = visibleCard(panel, second);
+    auto* name = firstCard->findChild<QLabel*>(QStringLiteral("filmstripFileName"));
+    auto* firstStatus = firstCard->findChild<QLabel*>(QStringLiteral("filmstripStatus"));
+    auto* secondStatus = secondCard->findChild<QLabel*>(QStringLiteral("filmstripStatus"));
+    check(name && firstStatus && secondStatus && name->font().pixelSize() >= 11 &&
+              name->text().endsWith(QStringLiteral("0000841.ARW")) &&
+              name->text().startsWith(QChar(0x2026)),
+          "A long filename should keep its sequence number at readable type size");
+
+    int edits = 0;
+    QObject::connect(&panel, &ProjectPanel::filesChanged, &panel, [&] { ++edits; });
+    QObject::connect(&panel, &ProjectPanel::referenceFrameChanged, &panel, [&] { ++edits; });
+    const QString initialSignature = panel.processingSourceSignature();
+    panel.setEditingEnabled(false);
+    panel.setAutomaticReference(second);
+    check(edits == 0 && panel.referenceFramePath().isEmpty() &&
+              panel.processingSourceSignature() == initialSignature &&
+              panel.currentFilePath() == first && firstStatus->isHidden() &&
+              secondStatus->isVisible() && secondStatus->text() == QStringLiteral("自动参考") &&
+              !secondCard->property("selected").toBool(),
+          "The automatic reference is a display marker independent of selection and processing inputs");
+    panel.setEditingEnabled(true);
+
+    const auto render = [](FileCard* card) {
+        return card->grab().toImage().scaled(card->size());
+    };
+    const QImage before = render(firstCard);
+    const QPoint edge(1, firstCard->height() / 2);
+    const QPoint photo(firstCard->width() / 2, firstCard->height() / 2);
+    const QPoint filenameBand = name->geometry().topLeft() + QPoint(3, 3);
+    check(before.pixelColor(edge).red() > 180 &&
+              render(secondCard).pixelColor(edge).red() < 90 &&
+              before.pixelColor(photo) == QColor(184, 141, 104) &&
+              before.pixelColor(filenameBand).red() < 60,
+          "The photo must leave room for the gold selection edge and an independent dark filename band");
+
+    useContextAction(panel, firstCard, QStringLiteral("排除此帧"));
+    const QImage after = render(firstCard);
+    check(panel.currentFilePath() == first && panel.filePaths() == QStringList{second} &&
+              secondStatus->isHidden() &&
+              firstStatus->isVisible() && firstStatus->text() == QStringLiteral("已排除") &&
+              firstStatus->font().pixelSize() >= 11 &&
+              after.pixelColor(edge) == before.pixelColor(edge) &&
+              after.pixelColor(filenameBand) == before.pixelColor(filenameBand) &&
+              after.pixelColor(photo).red() > 140 && after.pixelColor(photo).red() < 184,
+          "Exclusion should keep the outline and filename visible while gently dimming the photo");
+    panel.setAutomaticReference(first);
+    check(!firstCard->property("automaticReference").toBool(),
+          "An excluded source cannot be shown as the automatic reference");
+    panel.setAutomaticReference(second);
+    click(secondCard, secondCard->rect().center());
+    check(panel.currentFilePath() == second && secondStatus->isHidden() &&
+              secondCard->accessibleName().contains(QStringLiteral("正在查看")),
+          "Selecting another card should clear the transient reference and expose current viewing");
+
+    panel.setAutomaticReference(second);
+    useContextAction(panel, firstCard, QStringLiteral("设为参考帧"));
+    check(panel.referenceFramePath() == first && firstStatus->text() == QStringLiteral("手选参考") &&
+              secondStatus->isHidden() && panel.currentFilePath() == second,
+          "Pinning a frame should explicitly distinguish the manual reference from current viewing");
+}
+
+void checkLongSequenceBrowsing() {
+    QTemporaryDir directory;
+    check(directory.isValid(), "The long sequence fixture needs a writable directory");
+    QStringList paths;
+    for (int i = 1; i <= 1200; ++i) {
+        paths.append(directory.filePath(QStringLiteral("Sequence_2026_DSC_%1.ARW")
+                                           .arg(i, 5, 10, QLatin1Char('0'))));
+    }
+    ProjectPanel panel;
+    panel.resize(430, StyleTokens::Layout::kFilmstripHeight);
+    panel.show();
+    panel.activateWindow();
+    panel.addFiles(paths + QStringList{paths.at(12), paths.last()});
+    check(panel.filePaths() == paths && panel.currentFilePath() == paths.first(),
+          "A long sequence should keep source order and reject duplicate paths");
+
+    auto* area = panel.findChild<QScrollArea*>(QStringLiteral("filmstripScroll"));
+    auto* last = visibleCard(panel, paths.last());
+    auto* scroll = area->horizontalScrollBar();
+    check(scroll->maximum() > 0, "A long sequence should have horizontal overflow");
+    scroll->setValue(scroll->maximum());
+    const QRect lastRect(last->mapTo(area->viewport(), QPoint()), last->size());
+    check(area->viewport()->rect().contains(lastRect),
+          "The scrollbar must leave enough height for the entire last card");
+    click(last, last->rect().center());
+    last->setFocus(Qt::TabFocusReason);
+    check(panel.currentFilePath() == paths.last() && last->hasFocus(),
+          "The last source should be selectable and focusable at the end of the strip");
+    const QString penultimate = paths.at(paths.size() - 2);
+    auto* preceding = visibleCard(panel, penultimate);
+    QKeyEvent left(QEvent::KeyPress, Qt::Key_Left, Qt::NoModifier);
+    QApplication::sendEvent(last, &left);
+    check(panel.currentFilePath() == penultimate && preceding->hasFocus(),
+          "Left arrow should select the previous frame and move keyboard focus to it");
+    panel.removeSelected();
+    check(panel.currentFilePath() == paths.last() && panel.undoLastRemoval() &&
+              panel.currentFilePath() == penultimate && panel.filePaths() == paths,
+          "Removal and undo should keep the shifted path lookup and selection in sync");
+    auto* restored = visibleCard(panel, penultimate);
+    check(area->viewport()->rect().contains(
+              QRect(restored->mapTo(area->viewport(), QPoint()), restored->size())),
+          "Undo should scroll the restored selection into view");
+    panel.clearFiles();
+    panel.addFiles({paths.last()});
+    check(panel.filePaths() == QStringList{paths.last()},
+          "Clearing the strip should allow a source to be reimported");
 }
 
 } // namespace
@@ -242,7 +381,7 @@ int main(int argc, char* argv[]) {
               selections.size() == priorSelections,
           "Excluding a source should leave its preview selected and only change participation");
     changes.clear();
-    pinFromContextMenu(panel, visibleCard(panel, path));
+    useContextAction(panel, visibleCard(panel, path), QStringLiteral("设为参考帧"));
     check(panel.referenceFramePath() == path && panel.includedFilePaths().contains(path) &&
               changes == QStringList{QStringLiteral("files"), QStringLiteral("reference")},
           "Pinning from the context menu must reinclude the source before publishing the reference");
@@ -250,7 +389,7 @@ int main(int argc, char* argv[]) {
     check(panel.referenceFramePath() == path && changes.size() == 2,
           "An unknown reference path must not unpin the existing one");
     changes.clear();
-    pinFromContextMenu(panel, visibleCard(panel, secondPath));
+    useContextAction(panel, visibleCard(panel, secondPath), QStringLiteral("设为参考帧"));
     check(panel.referenceFramePath() == secondPath &&
               changes == QStringList{QStringLiteral("reference")},
           "Pinning an included source should not publish a spurious files change");
@@ -286,6 +425,8 @@ int main(int argc, char* argv[]) {
     checkSourceSignature();
     checkAutomaticImport();
     checkThumbnailQueue();
+    checkFilmstripPresentation();
+    checkLongSequenceBrowsing();
     std::cout << "Project panel tests passed\n";
     return 0;
 }

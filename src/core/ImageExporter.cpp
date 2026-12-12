@@ -1,4 +1,5 @@
 #include "ImageExporter.h"
+#include "PreviewToneMapper.h"
 #include <QImage>
 #include <QString>
 #include <QColorSpace>
@@ -10,8 +11,6 @@
 #include <QScopeGuard>
 #include <QTemporaryFile>
 #include <algorithm>
-#include <array>
-#include <cmath>
 #include <cstdio>
 #include <limits>
 #include <memory>
@@ -221,35 +220,6 @@ static bool writeTiff16(QFileDevice& file, const std::vector<uint16_t>& image,
 #endif
 }
 
-// sRGB OETF: 线性值 -> sRGB 编码值
-// 输入: 0-65535 线性值, 输出: 0-255 sRGB 编码值
-static uint8_t computeLinearToSrgb8(uint16_t linear16) {
-    // 归一化到 0-1
-    float linear = static_cast<float>(linear16) / 65535.0f;
-    // sRGB OETF
-    float srgb;
-    if (linear <= 0.0031308f) {
-        srgb = linear * 12.92f;
-    } else {
-        srgb = 1.055f * std::pow(linear, 1.0f / 2.4f) - 0.055f;
-    }
-    // 量化到 8-bit
-    int val = static_cast<int>(srgb * 255.0f + 0.5f);
-    return static_cast<uint8_t>(std::clamp(val, 0, 255));
-}
-
-static const std::array<uint8_t, 65536>& linearToSrgb8Table() {
-    static const std::array<uint8_t, 65536> table = []() {
-        std::array<uint8_t, 65536> values{};
-        for (size_t value = 0; value < values.size(); ++value) {
-            values[value] = computeLinearToSrgb8(
-                static_cast<uint16_t>(value));
-        }
-        return values;
-    }();
-    return table;
-}
-
 static bool writePng8(QFileDevice& file, const std::vector<uint16_t>& image,
                       int width, int height, int channels,
                       const std::function<bool()>& cancelled) {
@@ -257,7 +227,7 @@ static bool writePng8(QFileDevice& file, const std::vector<uint16_t>& image,
                     ? QImage::Format_RGB888 : QImage::Format_Grayscale8);
     if (qimg.isNull()) return false;
     qimg.setColorSpace(QColorSpace(QColorSpace::SRgb));
-    const auto& transfer = linearToSrgb8Table();
+    const auto& transfer = PreviewToneMapper::linearToSrgb8Table();
     const size_t samplesPerRow = static_cast<size_t>(width) * channels;
     for (int y = 0; y < height; ++y) {
         if (cancelled && cancelled()) return false;
@@ -445,15 +415,11 @@ bool ImageExporter::loadTiffRgb16(const QString& path,
 
     int outputWidth = static_cast<int>(imageWidth);
     int outputHeight = static_cast<int>(imageHeight);
-    if (maximumLongSide > 0 &&
-        std::max(imageWidth, imageHeight) >
-            static_cast<uint32_t>(maximumLongSide)) {
-        const double scale = static_cast<double>(maximumLongSide) /
-            std::max(imageWidth, imageHeight);
-        outputWidth = std::max(1, static_cast<int>(
-            std::lround(imageWidth * scale)));
-        outputHeight = std::max(1, static_cast<int>(
-            std::lround(imageHeight * scale)));
+    if (maximumLongSide > 0) {
+        const auto [previewWidth, previewHeight] =
+            PreviewToneMapper::previewDimensions(outputWidth, outputHeight, maximumLongSide);
+        outputWidth = previewWidth;
+        outputHeight = previewHeight;
     }
 
     size_t outputSamples = 0;
@@ -492,11 +458,8 @@ bool ImageExporter::loadTiffRgb16(const QString& path,
                 TIFFClose(tiff);
                 return false;
             }
-            const uint32_t sourceRow = std::min(
-                imageHeight - 1,
-                static_cast<uint32_t>(
-                    (static_cast<uint64_t>(outputRow) * 2 + 1) *
-                    imageHeight / (static_cast<uint64_t>(outputHeight) * 2)));
+            const int sourceRow = PreviewToneMapper::sourcePixelAtCenter(
+                outputRow, static_cast<int>(imageHeight), outputHeight);
             if (TIFFReadScanline(tiff, scanline.data(), sourceRow, 0) != 1) {
                 rgb.clear();
                 TIFFClose(tiff);
@@ -506,12 +469,8 @@ bool ImageExporter::loadTiffRgb16(const QString& path,
                 static_cast<size_t>(outputRow) * outputWidth * 3;
             for (int outputColumn = 0;
                  outputColumn < outputWidth; ++outputColumn) {
-                const uint32_t sourceColumn = std::min(
-                    imageWidth - 1,
-                    static_cast<uint32_t>(
-                        (static_cast<uint64_t>(outputColumn) * 2 + 1) *
-                        imageWidth /
-                        (static_cast<uint64_t>(outputWidth) * 2)));
+                const int sourceColumn = PreviewToneMapper::sourcePixelAtCenter(
+                    outputColumn, static_cast<int>(imageWidth), outputWidth);
                 if (samplesPerPixel == 3) {
                     const size_t source =
                         static_cast<size_t>(sourceColumn) * 3;

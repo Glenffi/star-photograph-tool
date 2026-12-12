@@ -176,6 +176,9 @@ int main(int argc, char* argv[]) {
     const QCommandLineOption timelapseNoGroundOption(
         "timelapse-no-ground",
         "Treat the complete timelapse frame as sky; do not protect fixed ground.");
+    const QCommandLineOption allowGroundOnlyOption(
+        "allow-ground-only",
+        "Allow fixed-ground-only timelapse denoising if no neighbor can be aligned to the sky.");
     const QCommandLineOption starTrailOption(
         "star-trail",
         "Composite at least three fixed-tripod RAW frames into star trails.");
@@ -296,6 +299,7 @@ int main(int argc, char* argv[]) {
                        timelapseStrengthOption,
                        timelapseMotionProtectionOption,
                        timelapseNoGroundOption,
+                       allowGroundOnlyOption,
                        starTrailOption,
                        starTrailCometStrengthOption,
                        starTrailReverseOption,
@@ -329,7 +333,7 @@ int main(int argc, char* argv[]) {
                  inputOption, outputOption, startIndexOption, limitOption,
                  timelapseOption, timelapseWindowOption, timelapseStrengthOption,
                  timelapseMotionProtectionOption, timelapseNoGroundOption,
-                 memoryBudgetOption, noPhotometricNormalizationOption,
+                 allowGroundOnlyOption, memoryBudgetOption, noPhotometricNormalizationOption,
                  skyGroundFeatherOption, referenceOption}) {
             for (const QString& name : option.names()) {
                 supportedOptions.insert(name);
@@ -687,6 +691,7 @@ int main(int argc, char* argv[]) {
     params.timelapseStrength = timelapseStrength;
     params.timelapseMotionProtection = timelapseMotionProtection;
     params.timelapseProtectGround = timelapseProtectGround;
+    params.allowGroundOnlyTimelapse = parser.isSet(allowGroundOnlyOption);
     params.starTrailCometStrength = starTrailCometStrength;
     params.starTrailReverse = starTrailReverse;
     params.starTrailProtectGround = starTrailProtectGround;
@@ -780,7 +785,7 @@ int main(int argc, char* argv[]) {
     // Sequence modes reorder the selected slice inside the worker.
     const QStringList orderedFiles = worker.orderedFilePaths();
     QJsonObject report;
-    report["schemaVersion"] = 20;
+    report["schemaVersion"] = 21;
     report["toolVersion"] = QCoreApplication::applicationVersion();
     report["generatedAt"] = QDateTime::currentDateTimeUtc().toString(Qt::ISODate);
     report["input"] = input;
@@ -823,6 +828,11 @@ int main(int argc, char* argv[]) {
     report["timelapseStrength"] = timelapseStrength;
     report["timelapseMotionProtection"] = timelapseMotionProtection;
     report["timelapseProtectGround"] = params.timelapseProtectGround;
+    report["timelapseGroundProtectionDegraded"] =
+        worker.timelapseGroundProtectionDegraded();
+    report["timelapseAllowGroundOnly"] = params.allowGroundOnlyTimelapse;
+    report["timelapseNeedsGroundOnlyConfirmation"] =
+        worker.needsGroundOnlyConfirmation();
     report["timelapseMotionProtectedPixelEvaluations"] = QString::number(
         worker.timelapseMotionProtectedPixelEvaluations());
     report["timelapseFlickerCorrectedFrames"] =
@@ -858,14 +868,16 @@ int main(int argc, char* argv[]) {
     QJsonArray qualityFrames;
     const std::vector<FrameQualityMetrics>& qualityMetrics =
         worker.frameQualityMetrics();
+    const auto& skyNeighborCounts = worker.timelapseSkyNeighborCounts();
     for (int index = 0; index < orderedFiles.size(); ++index) {
         const QString& sourcePath = orderedFiles[index];
         QJsonObject quality;
         quality["index"] = index;
         quality["file"] = QFileInfo(sourcePath).fileName();
         quality["sourcePath"] = sourcePath;
-        if (timelapseMode && index < worker.stackedFrameCount()) {
+        if (timelapseMode && static_cast<size_t>(index) < skyNeighborCounts.size()) {
             quality["outputNumber"] = index + 1;
+            quality["skyNeighborCount"] = skyNeighborCounts[static_cast<size_t>(index)];
         }
         quality["rejected"] = rejectedSet.contains(sourcePath);
         if (static_cast<size_t>(index) < qualityMetrics.size()) {
@@ -1145,6 +1157,9 @@ int main(int argc, char* argv[]) {
     resultRgb.clear();
     if (!worker.errorString().isEmpty()) {
         std::cerr << "Pipeline failed: " << worker.errorString().toStdString() << '\n';
+        if (worker.needsGroundOnlyConfirmation()) {
+            std::cerr << "Re-run with --allow-ground-only to denoise only the fixed ground.\n";
+        }
         return 5;
     }
     std::cout << "Output: " << worker.outputFile().toStdString() << '\n'

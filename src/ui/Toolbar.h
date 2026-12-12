@@ -10,7 +10,6 @@ class QMenu;
 class QPushButton;
 class QComboBox;
 class QLabel;
-class QGraphicsDropShadowEffect;
 
 class Toolbar : public QWidget {
     Q_OBJECT
@@ -47,7 +46,6 @@ private:
 
     QComboBox* m_sceneCombo = nullptr;
     QLabel* m_projectSummary = nullptr;
-    QGraphicsDropShadowEffect* m_processGlow = nullptr;
     QPushButton* m_exportResultBtn = nullptr;
     QPushButton* m_startProcessBtn = nullptr;
     QPushButton* m_overflowBtn = nullptr;
@@ -62,5 +60,4 @@ private:
     bool m_canProcess = false;
     bool m_canExport = false;
     bool m_processing = false;
-    int m_progress = 0;
 };

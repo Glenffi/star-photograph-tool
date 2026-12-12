@@ -1,6 +1,6 @@
 #pragma once
 
-#include "core/FinishingPipeline.h"
+#include "app/ProcessingReport.h"
 #include "ui/WorkflowRail.h"
 
 #include <QImage>
@@ -8,6 +8,7 @@
 #include <QSet>
 #include <QStringList>
 #include <cstdint>
+#include <map>
 #include <memory>
 #include <vector>
 
@@ -60,6 +61,9 @@ private:
     int requiredFrameCount() const;
     void activateScene(ProcessingScene scene, bool resetParameters = true);
     void updateProjectReadiness();
+    void startProcessing(bool allowGroundOnly);
+    void publishReport(const ProcessingReport& report);
+    std::map<ProcessingScene, ProcessingReport> m_reports;
     void setupMenuBar();
     void setupStatusBar();
     void setWorkflowStage(int stage, const QString& status, bool complete = false);
@@ -72,7 +76,6 @@ private:
     QString currentUpstreamSignature() const;
     QString currentProcessingSignature() const;
     void handleProcessingParametersChanged();
-    FinishingOptions currentFinishingOptions() const;
     bool quickPreviewEligible() const;
     bool currentQuickPreviewAvailable() const;
     void showBestAvailableResult();
@@ -92,6 +95,7 @@ private slots:
     void onExportClicked();
     void onSettingsClicked();
     void showShortcutsDialog();
+    void cancelPendingCanvasLoads();
     void loadRecentResultPreview(const QString& path);
 
 private:
@@ -100,6 +104,7 @@ private:
     QAction* m_startAction = nullptr;
     QAction* m_exportAction = nullptr;
     bool m_resettingProject = false;
+    uint64_t m_canvasGeneration = 0;
     uint64_t m_projectGeneration = 0;
     Toolbar* m_toolbar = nullptr;
     WorkflowRail* m_workflowRail = nullptr;
@@ -112,29 +117,54 @@ private:
     QLabel* m_pixelInfoLabel = nullptr;
     QPushButton* m_undoRemoveBtn = nullptr;
     ProcessingScene m_scene = ProcessingScene::Nightscape;
+    ProcessingScene m_lastResultScene = ProcessingScene::Nightscape;
     bool m_sceneActive = false;
+    bool m_switchingScene = false;
+    bool m_panelWidthCustomized = false;
+    struct MaskDraft {
+        std::vector<uint8_t> pixels;
+        int width = 0;
+        int height = 0;
+        QStringList sources;
+        QString reference;
+        uint64_t revision = 0;
+    };
+    struct SceneView {
+        QString graySampleKey;
+        MaskDraft mask;
+        WorkflowStage stage = WorkflowStage::Assets;
+        QImage preview;
+        QString key;
+        bool viewingResult = false;
+    };
+    // Keep one full-resolution result globally. Other scenes retain only
+    // bounded read-only proxies and their view keys, never RAW buffers.
+    std::map<ProcessingScene, SceneView> m_views;
+    QString m_inputRevision;
+    QStringList m_inputPaths;
+    void refreshInputRevision(bool force = false);
+    void resizeEvent(QResizeEvent* event) override;
     bool m_readyToProcess = false;
     QAction* m_beforeAfterAction = nullptr;
     UpdateManager* m_updateManager = nullptr;
     ProcessingWorker* m_worker = nullptr;
     MaskPreviewWorker* m_maskPreviewWorker = nullptr;
-    QSet<MaskPreviewWorker*> m_activeMaskPreviewWorkers;
     QuickPreviewWorker* m_quickPreviewWorker = nullptr;
     ExportWorker* m_exportWorker = nullptr;
     HistoryPreviewWorker* m_historyPreviewWorker = nullptr;
     QTimer* m_quickPreviewTimer = nullptr;
     uint64_t m_quickPreviewGeneration = 0;
-    uint64_t m_editedMaskRevision = 0;
-    std::vector<uint8_t> m_editedSkyGroundMask;
-    int m_editedSkyGroundMaskWidth = 0;
-    int m_editedSkyGroundMaskHeight = 0;
-    QStringList m_editedMaskProjectFiles;
-    QString m_editedMaskSourceFile;
+    uint64_t m_maskVersion = 0;
+    MaskDraft m_mask;
+    bool automaticMaskEnabled() const;
+    bool useEditedMask() const;
+    void syncMaskOverlay();
+    void validateGraySample();
     QString m_maskOverlaySourceFile;
     bool m_quickPreviewPending = false;
 
     // 缓存最后一次堆栈结果（用于导出）
-    std::vector<uint16_t> m_cachedStackedData;
+    std::shared_ptr<const std::vector<uint16_t>> m_cachedStackedData;
     QImage m_cachedBeforePreview;
     uint16_t m_cachedBeforeBlackPoint = 0;
     uint16_t m_cachedBeforeWhitePoint = 65535;

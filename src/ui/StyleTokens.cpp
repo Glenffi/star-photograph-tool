@@ -132,14 +132,12 @@ QWidget#paramsTitleBar,
 QWidget#paramsPresetBar,
 QWidget#paramsFooter,
 QStatusBar {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #292D2E, stop:1 {{BG_BASE}});
+    background-color: {{BG_RAISED}};
     border: none;
 }
 QWidget#paramsPanel,
 QWidget#projectPanel {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 {{BG_BASE}}, stop:1 {{BG_RAISED}});
+    background-color: {{BG_BASE}};
     border: none;
 }
 QWidget#mainToolbar {
@@ -147,55 +145,68 @@ QWidget#mainToolbar {
 }
 QLabel#brandName {
     color: {{TEXT_PRIMARY}};
-    font-size: 16px;
-    font-weight: 600;
+    font-size: 17px;
+    font-weight: {{WEIGHT_SEMIBOLD}};
 }
-QLabel#brandTag,
-QLabel#toolbarKicker {
-    color: {{TEXT_FAINT}};
-    font-family: {{FONT_MONO}};
-    font-size: 8px;
-    letter-spacing: 1px;
+QLabel#toolbarSceneLabel {
+    color: {{TEXT_SECONDARY}};
+    font-size: {{TYPE_CAPTION}}px;
+    font-weight: {{WEIGHT_SEMIBOLD}};
 }
 QLabel#toolbarProjectSummary {
-    min-width: 120px;
-    padding-left: 16px;
     color: {{TEXT_SECONDARY}};
-    border-left: 1px solid {{LINE_SUBTLE}};
     font-size: {{TYPE_BODY}}px;
+}
+QPushButton#projectSaveCopyButton,
+QPushButton#projectProcessButton {
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 8px;
 }
 QFrame#toolbarVerticalDivider {
     background-color: {{LINE_STRONG}};
     border: none;
 }
 QComboBox#toolbarSceneCombo {
-    min-height: 26px;
-    max-height: 26px;
-    padding-left: 0;
-    background-color: transparent;
-    border: none;
+    min-height: 30px;
+    max-height: 30px;
+    padding: 0 28px 0 10px;
+    background-color: {{BG_BASE}};
+    border: 1px solid {{LINE_STRONG}};
+    border-radius: {{RADIUS_MEDIUM}}px;
     color: {{TEXT_PRIMARY}};
     font-size: {{TYPE_BODY}}px;
-    font-weight: 600;
+    font-weight: {{WEIGHT_SEMIBOLD}};
+    combobox-popup: 0;
 }
-QComboBox#toolbarSceneCombo:hover,
-QComboBox#toolbarSceneCombo:focus {
+QComboBox#toolbarSceneCombo:hover {
+    background-color: {{BG_OVERLAY}};
+}
+QComboBox#toolbarSceneCombo:focus,
+QComboBox#toolbarSceneCombo:on {
+    border-color: {{ACCENT_STRONG}};
+}
+QComboBox#toolbarSceneCombo:disabled {
+    color: {{TEXT_DISABLED}};
+    background-color: {{BG_RAISED}};
+    border-color: {{LINE_SUBTLE}};
+}
+QComboBox#toolbarSceneCombo::drop-down {
+    subcontrol-origin: border;
+    width: 28px;
     border: none;
-    color: {{ACCENT_STRONG}};
+}
+QComboBox#toolbarSceneCombo QAbstractItemView::item {
+    padding: 0 8px;
 }
 QWidget#workflowRail {
-    background: qlineargradient(x1:0, y1:0, x2:1, y2:0,
-                                stop:0 #171A1B, stop:1 {{BG_BASE}});
+    background-color: {{BG_BASE}};
     border-right: 1px solid {{LINE_SUBTLE}};
 }
-QLabel#workflowKicker {
-    min-height: 18px;
-    max-height: 18px;
-    color: {{TEXT_FAINT}};
-    background-color: transparent;
-    font-family: {{FONT_MONO}};
-    font-size: 8px;
-    letter-spacing: 1px;
+QLabel#workflowHeading {
+    color: {{TEXT_SECONDARY}};
+    font-size: {{TYPE_CAPTION}}px;
+    font-weight: {{WEIGHT_SEMIBOLD}};
 }
 QWidget#filmstripHeader,
 QWidget#filmstripContent,
@@ -221,32 +232,30 @@ QLabel#filmstripCount {
     font-weight: 600;
 }
 QLabel#filmstripFileName {
-    padding: 0 4px;
     color: {{TEXT_PRIMARY}};
-    background-color: #090B0CC8;
+    background-color: #16191A;
     border-radius: 3px;
     font-family: {{FONT_MONO}};
-    font-size: 8px;
+    font-size: 11px;
 }
 QLabel#filmstripStatus {
-    padding: 0 3px;
-    color: {{ACCENT_STRONG}};
-    background-color: #090B0CD9;
+    padding: 0 5px;
+    color: {{TEXT_PRIMARY}};
+    background-color: #171A1B;
+    border: 1px solid {{LINE_STRONG}};
     border-radius: 3px;
-    font-family: {{FONT_MONO}};
-    font-size: 7px;
+    font-size: 11px;
+    font-weight: {{WEIGHT_SEMIBOLD}};
 }
 QWidget#previewCanvas {
     background-color: {{BG_CANVAS}};
 }
 QLabel#previewImageLabel {
-    border: 1px solid {{ACCENT_DIM}};
+    border: 1px solid {{LINE_STRONG}};
 }
 QLabel#inspectorKicker {
-    color: {{ACCENT_STRONG}};
-    font-family: {{FONT_MONO}};
-    font-size: 9px;
-    letter-spacing: 1px;
+    color: {{TEXT_SECONDARY}};
+    font-size: {{TYPE_CAPTION}}px;
 }
 QLabel#inspectorTitle {
     color: {{TEXT_PRIMARY}};
@@ -350,13 +359,9 @@ QToolButton:pressed {
     background-color: {{BG_OVERLAY}};
     border-color: {{ACCENT_DIM}};
 }
-QPushButton:focus,
-QToolButton:focus {
-    border: 2px solid {{ACCENT}};
-}
 QPushButton:disabled,
 QToolButton:disabled {
-    color: {{TEXT_FAINT}};
+    color: {{TEXT_DISABLED}};
     background-color: transparent;
     border-color: {{LINE_SUBTLE}};
 }
@@ -364,14 +369,12 @@ QToolButton:disabled {
 QPushButton[variant="primary"],
 QToolButton[variant="primary"] {
     color: {{ACTION_TEXT}};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 {{ACTION_HOVER}}, stop:1 {{ACTION}});
+    background-color: {{ACTION}};
     border-color: {{ACTION}};
 }
 QPushButton[variant="primary"]:hover,
 QToolButton[variant="primary"]:hover {
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #EAC98F, stop:1 {{ACTION_HOVER}});
+    background-color: {{ACTION_HOVER}};
     border-color: {{ACTION_HOVER}};
 }
 QPushButton[variant="primary"]:pressed,
@@ -379,13 +382,9 @@ QToolButton[variant="primary"]:pressed {
     background-color: {{ACTION_PRESSED}};
     border-color: {{ACTION_PRESSED}};
 }
-QPushButton[variant="primary"]:focus,
-QToolButton[variant="primary"]:focus {
-    border: 2px solid {{ACCENT}};
-}
 QPushButton[variant="primary"]:disabled,
 QToolButton[variant="primary"]:disabled {
-    color: {{TEXT_FAINT}};
+    color: {{TEXT_DISABLED}};
     background-color: {{BG_OVERLAY}};
     border-color: {{BG_OVERLAY}};
 }
@@ -393,13 +392,16 @@ QToolButton[variant="primary"]:disabled {
 QPushButton[variant="secondary"],
 QToolButton[variant="secondary"] {
     color: {{TEXT_PRIMARY}};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #2A2E2F, stop:1 {{BG_RAISED}});
+    background-color: {{BG_RAISED}};
     border-color: {{LINE_STRONG}};
+}
+QPushButton[variant="secondary"]:hover,
+QToolButton[variant="secondary"]:hover {
+    background-color: {{BG_OVERLAY}};
 }
 QPushButton[variant="secondary"]:disabled,
 QToolButton[variant="secondary"]:disabled {
-    color: {{TEXT_FAINT}};
+    color: {{TEXT_DISABLED}};
     background-color: transparent;
     border-color: {{LINE_SUBTLE}};
 }
@@ -452,6 +454,14 @@ QToolButton[variant="icon"]:hover {
     color: {{TEXT_PRIMARY}};
     background-color: {{BG_OVERLAY}};
 }
+QPushButton:enabled:focus,
+QToolButton:enabled:focus {
+    border-color: {{ACCENT_STRONG}};
+}
+QPushButton[variant="primary"]:enabled:focus,
+QToolButton[variant="primary"]:enabled:focus {
+    border-color: {{ACTION_TEXT}};
+}
 QPushButton[sizeRole="dialog"],
 QToolButton[sizeRole="dialog"] {
     min-height: {{DIALOG_CONTROL_HEIGHT}}px;
@@ -460,6 +470,16 @@ QToolButton[sizeRole="dialog"] {
 QPushButton[sizeRole="compactText"],
 QToolButton[sizeRole="compactText"] {
     padding: 0 6px;
+}
+QPushButton[sizeRole="previewTool"] {
+    min-height: 26px;
+    max-height: 26px;
+    padding: 0 6px;
+}
+QPushButton[sizeRole="previewTool"][variant="icon"] {
+    min-width: 26px;
+    max-width: 26px;
+    padding: 0;
 }
 QFileDialog QToolButton[dialogToolbarIcon="true"] {
     min-width: {{CONTROL_HEIGHT}}px;
@@ -483,8 +503,7 @@ QComboBox {
     max-height: {{CONTROL_HEIGHT}}px;
     padding: 0 {{INPUT_PADDING}}px;
     color: {{TEXT_PRIMARY}};
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 #292D2E, stop:1 {{BG_RAISED}});
+    background-color: {{BG_RAISED}};
     border: 1px solid {{LINE_SUBTLE}};
     border-radius: {{RADIUS_SMALL}}px;
     selection-color: {{TEXT_PRIMARY}};
@@ -493,7 +512,7 @@ QComboBox {
 QPlainTextEdit,
 QTextEdit {
     min-height: 52px;
-    max-height: 16777215px;
+    max-height: 16777000px;
     padding: {{INPUT_PADDING}}px;
 }
 QLineEdit:hover,
@@ -596,31 +615,25 @@ QSlider {
 }
 QSlider::groove:horizontal {
     height: {{SLIDER_TRACK}}px;
-    background-color: {{LINE_SUBTLE}};
+    background-color: {{LINE_STRONG}};
     border: none;
-    border-radius: 1px;
-}
-QSlider::sub-page:horizontal {
-    height: {{SLIDER_TRACK}}px;
-    background-color: {{ACCENT}};
     border-radius: 1px;
 }
 QSlider::handle:horizontal {
     width: {{SLIDER_HANDLE}}px;
     height: {{SLIDER_HANDLE}}px;
     margin: -5px 0;
-    background: qlineargradient(x1:0, y1:0, x2:0, y2:1,
-                                stop:0 {{ACCENT_STRONG}}, stop:1 {{ACTION_PRESSED}});
-    border: 2px solid {{ACCENT}};
+    background-color: {{TEXT_SECONDARY}};
+    border: 1px solid {{TEXT_SECONDARY}};
     border-radius: 6px;
 }
 QSlider::handle:horizontal:hover,
+QSlider::handle:horizontal:focus,
 QSlider::handle:horizontal:pressed {
     background-color: {{ACCENT_STRONG}};
     border-color: {{ACCENT_STRONG}};
 }
-QSlider::groove:horizontal:disabled,
-QSlider::sub-page:horizontal:disabled {
+QSlider::groove:horizontal:disabled {
     background-color: {{LINE_SUBTLE}};
 }
 QSlider::handle:horizontal:disabled {
@@ -833,6 +846,7 @@ QScrollBar::sub-page {
     replaceToken(styleSheet, "{{TEXT_PRIMARY}}", Colors::kTextPrimary);
     replaceToken(styleSheet, "{{TEXT_SECONDARY}}", Colors::kTextSecondary);
     replaceToken(styleSheet, "{{TEXT_FAINT}}", Colors::kTextFaint);
+    replaceToken(styleSheet, "{{TEXT_DISABLED}}", Colors::kTextDisabled);
     replaceToken(styleSheet, "{{ACCENT}}", Colors::kAccent);
     replaceToken(styleSheet, "{{ACCENT_STRONG}}", Colors::kAccentStrong);
     replaceToken(styleSheet, "{{ACCENT_DIM}}", Colors::kAccentDim);

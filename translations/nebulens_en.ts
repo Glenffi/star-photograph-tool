@@ -4177,6 +4177,358 @@ Open the installer now?
             <source>对齐后共同有效区域不足，无法堆栈。请移除偏移过大的帧后重试。</source>
             <translation>The common valid region after alignment is too small to stack. Remove frames with large shifts and try again.</translation>
         </message>
+        <message>
+            <source> · %1 张天空未降噪</source>
+            <translation> · No sky denoising on %1 frame(s)</translation>
+        </message>
+        <message>
+            <source> · 仅地景降噪，天空未对齐</source>
+            <translation> · Ground only, sky unaligned</translation>
+        </message>
+        <message>
+            <source> · 天空均有邻帧参与</source>
+            <translation> · All skies used adjacent frames</translation>
+        </message>
+        <message>
+            <source> · 已保留 %1 张</source>
+            <translation> · %1 frame(s) kept</translation>
+        </message>
+        <message>
+            <source> · 未启用时域降噪</source>
+            <translation> · Temporal denoising off</translation>
+        </message>
+        <message>
+            <source> · 未检测到地景，按全天空处理</source>
+            <translation> · No horizon detected, full frame treated as sky</translation>
+        </message>
+        <message>
+            <source> · 质量排除 %1 张</source>
+            <translation> · %1 rejected for quality</translation>
+        </message>
+        <message>
+            <source> · 跳过 %1 张</source>
+            <translation> · %1 skipped</translation>
+        </message>
+        <message>
+            <source>%1 · %2</source>
+            <translation>%1 · %2</translation>
+        </message>
+        <message>
+            <source>%1 · 天空邻帧 %2 张</source>
+            <translation>%1 · Sky neighbors: %2</translation>
+        </message>
+        <message>
+            <source>%1 · 质量未通过</source>
+            <translation>%1 · Quality check failed</translation>
+        </message>
+        <message>
+            <source>%1 × %2 像素</source>
+            <translation>%1 × %2 px</translation>
+        </message>
+        <message>
+            <source>PNG 8-bit（分享）</source>
+            <translation>PNG 8-bit (share)</translation>
+        </message>
+        <message>
+            <source>仅处理地景</source>
+            <translation>Process ground only</translation>
+        </message>
+        <message>
+            <source>光度匹配 %1 张 · 增益 %2–%3</source>
+            <translation>Brightness matched on %1 frame(s) · Gain %2–%3</translation>
+        </message>
+        <message>
+            <source>其他场景的成片 · 只读</source>
+            <translation>Result from another scene · Read-only</translation>
+        </message>
+        <message>
+            <source>再加 1 张，或切换到单张精修</source>
+            <translation>Add 1 RAW or try Single Frame</translation>
+        </message>
+        <message>
+            <source>单张精修已保存 · %1</source>
+            <translation>Single frame saved · %1</translation>
+        </message>
+        <message>
+            <source>参考帧 %1 · %2</source>
+            <translation>Reference %1 · %2</translation>
+        </message>
+        <message>
+            <source>另存一份</source>
+            <translation>Save Copy</translation>
+        </message>
+        <message>
+            <source>可以停止并检查星点，也可以重新处理，仅为固定地景降噪。天空将保留每张原片的像素。</source>
+            <translation>Stop to inspect the stars, or retry with denoising on the fixed foreground only. The sky will keep its original pixels in each frame.</translation>
+        </message>
+        <message>
+            <source>地景检测完成 · 青灰为天空，琥珀为地景</source>
+            <translation>Horizon detected · Teal sky, amber ground</translation>
+        </message>
+        <message>
+            <source>处理并保存</source>
+            <translation>Process and Save</translation>
+        </message>
+        <message>
+            <source>天空占比 %1% · %2</source>
+            <translation>Sky %1% · %2</translation>
+        </message>
+        <message>
+            <source>天空未能对齐</source>
+            <translation>Sky alignment failed</translation>
+        </message>
+        <message>
+            <source>对齐 · RMS %1 px，P95 %2 px，最低网格覆盖 %3%</source>
+            <translation>Alignment · RMS %1 px, P95 %2 px, minimum grid coverage %3%</translation>
+        </message>
+        <message>
+            <source>导入三张以上连续 RAW。逐张降噪并保存编号图片序列，不生成视频。</source>
+            <translation>Add at least three consecutive RAWs. Denoising saves a numbered image sequence, not a video.</translation>
+        </message>
+        <message>
+            <source>导入同机位的两张以上 RAW。在合成中检测地景，检查山脊、树梢和屋顶。</source>
+            <translation>Add at least two RAWs from a fixed camera. Detect the ground in Stack and inspect ridgelines, trees and rooftops.</translation>
+        </message>
+        <message>
+            <source>已合成 %1 / %2 张</source>
+            <translation>Stacked %1 of %2 frames</translation>
+        </message>
+        <message>
+            <source>已排除 · 按空格恢复</source>
+            <translation>Excluded · Space to restore</translation>
+        </message>
+        <message>
+            <source>已选 %1 / %2 张</source>
+            <translation>%1 of %2 selected</translation>
+        </message>
+        <message>
+            <source>底部仅放 Light 亮场。到校准页添加 Dark、Flat 与偏置校准素材。</source>
+            <translation>Keep only Light frames in the filmstrip. Add Dark, Flat and offset calibration sources in Calibration.</translation>
+        </message>
+        <message>
+            <source>延时序列已保存 · %1 张</source>
+            <translation>Sequence saved · %1 frames</translation>
+        </message>
+        <message>
+            <source>延时序列的邻近帧均无法完成星点对齐，且未检测到固定地景</source>
+            <translation>No neighboring frames could be aligned and no fixed ground was detected.</translation>
+        </message>
+        <message>
+            <source>当前为相机预览。首次处理并保存后，调整会实时预览。</source>
+            <translation>Camera preview. Process and save once to preview adjustments.</translation>
+        </message>
+        <message>
+            <source>当前照片已排除</source>
+            <translation>Frame excluded</translation>
+        </message>
+        <message>
+            <source>当前照片已排除，按空格恢复或选择其他照片</source>
+            <translation>This frame is excluded. Press Space to restore it or select another frame.</translation>
+        </message>
+        <message>
+            <source>彗星拖尾 %1%</source>
+            <translation>Comet %1%</translation>
+        </message>
+        <message>
+            <source>快速预览已更新 · 缩星处理 %1 颗，请重新处理后检查原始像素</source>
+            <translation>Preview updated · %1 stars reduced. Reprocess to inspect actual pixels.</translation>
+        </message>
+        <message>
+            <source>所需照片</source>
+            <translation>Required frames</translation>
+        </message>
+        <message>
+            <source>拖入 RAW 开始</source>
+            <translation>Drop RAWs to start</translation>
+        </message>
+        <message>
+            <source>星点偏长，请检查曝光拖线或镜头像差</source>
+            <translation>Elongated stars. Check exposure trailing or lens aberrations.</translation>
+        </message>
+        <message>
+            <source>星轨已保存 · %1 张 · %2</source>
+            <translation>Star trails saved · %1 frames · %2</translation>
+        </message>
+        <message>
+            <source>本次处理已取消</source>
+            <translation>Processing canceled</translation>
+        </message>
+        <message>
+            <source>本次处理未完成</source>
+            <translation>Processing incomplete</translation>
+        </message>
+        <message>
+            <source>正在处理本次素材</source>
+            <translation>Processing current selection</translation>
+        </message>
+        <message>
+            <source>没有可用的天空邻帧，本次尚未写入序列。</source>
+            <translation>No neighboring frames aligned with the sky. No sequence has been saved yet.</translation>
+        </message>
+        <message>
+            <source>用两张以上 RAW 对齐星点、降低噪声。有固定山脊或建筑时，可切换到天地分离。</source>
+            <translation>Align stars and reduce noise with two or more RAWs. For a fixed ridge or buildings, try Sky &amp; Ground.</translation>
+        </message>
+        <message>
+            <source>用固定机位连续拍摄的三张以上 RAW 累积星轨。保留完整序列可减少断点。</source>
+            <translation>Use at least three consecutive RAWs from a fixed camera. Include every frame to reduce gaps.</translation>
+        </message>
+        <message>
+            <source>用户蒙版</source>
+            <translation>Custom mask</translation>
+        </message>
+        <message>
+            <source>素材已变化 · 结果仅供查看</source>
+            <translation>Sources changed · Read-only result</translation>
+        </message>
+        <message>
+            <source>自动检测</source>
+            <translation>Auto detect</translation>
+        </message>
+        <message>
+            <source>详情</source>
+            <translation>Details</translation>
+        </message>
+        <message>
+            <source>请补齐校准素材</source>
+            <translation>Add calibration sources</translation>
+        </message>
+        <message>
+            <source>还需 %1 张照片</source>
+            <translation>Add %1 more</translation>
+        </message>
+        <message>
+            <source>选择一张 RAW 精修。按空格排除或恢复当前照片。</source>
+            <translation>Select a RAW to refine it. Press Space to exclude or restore the current frame.</translation>
+        </message>
+        <message>
+            <source>逐帧取亮</source>
+            <translation>Lighten</translation>
+        </message>
+        <message>
+            <source>邻近帧均无法完成星点对齐。继续处理将只对固定地景做时域降噪。</source>
+            <translation>No neighboring frames could be aligned. Continuing will denoise only the fixed ground.</translation>
+        </message>
+        <message>
+            <source>重置调整</source>
+            <translation>Reset Adjustments</translation>
+        </message>
+        <message>
+            <source>防闪烁修正 %1 张</source>
+            <translation>Flicker corrected on %1 frame(s)</translation>
+        </message>
+        <message>
+            <source>场景</source>
+            <translation>Scene</translation>
+        </message>
+        <message>
+            <source>地景</source>
+            <translation>Ground</translation>
+        </message>
+        <message>
+            <source>天空</source>
+            <translation>Sky</translation>
+        </message>
+        <message>
+            <source>科学拉伸</source>
+            <translation>Scientific stretch</translation>
+        </message>
+        <message>
+            <source>自动拉伸处理后图像，仅影响当前显示</source>
+            <translation>Stretch the processed image for inspection only</translation>
+        </message>
+        <message>
+            <source>预览 100% (1)</source>
+            <translation>Preview 100% (1)</translation>
+        </message>
+        <message>
+            <source>已排除</source>
+            <translation>Excluded</translation>
+        </message>
+        <message>
+            <source>手选参考</source>
+            <translation>Manual Ref</translation>
+        </message>
+        <message>
+            <source>无法生成科学拉伸预览</source>
+            <translation>Could not generate a scientific stretch preview</translation>
+        </message>
+        <message>
+            <source>正在查看</source>
+            <translation>Viewing</translation>
+        </message>
+        <message>
+            <source>自动参考</source>
+            <translation>Auto Ref</translation>
+        </message>
+        <message>
+            <source>%1 %2% · %3×%4</source>
+            <translation>%1 %2% · %3×%4</translation>
+        </message>
+        <message>
+            <source>%1,%2 · RGB %3, %4, %5</source>
+            <translation>%1,%2 · RGB %3, %4, %5</translation>
+        </message>
+        <message>
+            <source>原像素</source>
+            <translation>Actual pixels</translation>
+        </message>
+        <message>
+            <source>当前选片</source>
+            <translation>Selected frame</translation>
+        </message>
+        <message>
+            <source>拍摄建议</source>
+            <translation>Shooting notes</translation>
+        </message>
+        <message>
+            <source>显示原像素 (1)</source>
+            <translation>Actual pixels (1)</translation>
+        </message>
+        <message>
+            <source>空格排除或恢复 · 右键查看拍摄信息</source>
+            <translation>Space to exclude or restore. Right-click for shooting details.</translation>
+        </message>
+        <message>
+            <source>预览</source>
+            <translation>Preview</translation>
+        </message>
+        <message>
+            <source>只读历史预览</source>
+            <translation>History · Read-only</translation>
+        </message>
+        <message>
+            <source>成片原像素</source>
+            <translation>Result · Actual pixels</translation>
+        </message>
+        <message>
+            <source>成片预览</source>
+            <translation>Result preview</translation>
+        </message>
+        <message>
+            <source>相机预览</source>
+            <translation>Camera preview</translation>
+        </message>
+        <message>
+            <source>先导入 RAW，再预览调整效果。</source>
+            <translation>Import a RAW to start adjusting.</translation>
+        </message>
+        <message>
+            <source>拖入 RAW 文件，或点击「选择文件」</source>
+            <translation>Drop RAW files here or click Choose Files</translation>
+        </message>
+        <message>
+            <source>无预览</source>
+            <translation>No preview</translation>
+        </message>
+        <message>
+            <source>读取中…</source>
+            <translation>Loading…</translation>
+        </message>
+        <message>
+            <source>橙色笔迹 · 青灰为天空，琥珀为地景</source>
+            <translation>Orange brush marks · Teal sky, amber ground</translation>
+        </message>
     </context>
     <context>
         <name>Toolbar</name>
@@ -4274,6 +4626,22 @@ Open the installer now?
             <location filename='../src/ui/FileDialogUtils.cpp' line='79'/>
             <source>选择</source>
             <translation>Select</translation>
+        </message>
+        <message>
+            <source>使用当前参数处理并保存</source>
+            <translation>Process and save with current settings</translation>
+        </message>
+        <message>
+            <source>取消处理 · %1%</source>
+            <translation>Cancel · %1%</translation>
+        </message>
+        <message>
+            <source>另存一份</source>
+            <translation>Save Copy</translation>
+        </message>
+        <message>
+            <source>处理并保存</source>
+            <translation>Process and Save</translation>
         </message>
     </context>
 </TS>

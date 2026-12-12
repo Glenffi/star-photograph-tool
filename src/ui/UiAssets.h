@@ -39,6 +39,7 @@ enum class Glyph {
     ListView,
     DetailView,
     ChevronRight,
+    ChevronDown,
     More,
     Stop
 };

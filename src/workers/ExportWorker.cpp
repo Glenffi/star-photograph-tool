@@ -3,7 +3,7 @@
 #include <utility>
 
 ExportWorker::ExportWorker(
-    std::shared_ptr<std::vector<uint16_t>> image,
+    std::shared_ptr<const std::vector<uint16_t>> image,
     int width, int height, QString path,
     ImageExporter::Format format, QObject* parent)
     : QThread(parent)

@@ -6,46 +6,73 @@
 #include <QAction>
 #include <QComboBox>
 #include <QCoreApplication>
-#include <QFont>
-#include <QGraphicsDropShadowEffect>
+#include <QFrame>
 #include <QHBoxLayout>
 #include <QLabel>
-#include <QFrame>
 #include <QMenu>
 #include <QPushButton>
 #include <QSignalBlocker>
 #include <QSizePolicy>
-#include <QStyle>
-#include <QVBoxLayout>
+#include <QStyleOptionComboBox>
+#include <QStylePainter>
 
 #include <algorithm>
 
 namespace {
 
-QIcon toolbarIcon(UiAssets::Glyph glyph, const char* normalColor,
-                  const char* activeColor) {
-    constexpr int kIconSize = StyleTokens::Controls::kIconSize;
-
-    QIcon result;
-    result.addPixmap(
-        UiAssets::icon(glyph, StyleTokens::Colors::fromHex(normalColor),
-                       kIconSize)
-            .pixmap(kIconSize, kIconSize),
-        QIcon::Normal);
-    result.addPixmap(
-        UiAssets::icon(glyph, StyleTokens::Colors::fromHex(activeColor),
-                       kIconSize)
-            .pixmap(kIconSize, kIconSize),
-        QIcon::Active);
-    result.addPixmap(
-        UiAssets::icon(glyph,
-                       StyleTokens::Colors::fromHex(
-                           StyleTokens::Colors::kTextFaint),
-                       kIconSize)
-            .pixmap(kIconSize, kIconSize),
-        QIcon::Disabled);
-    return result;
+QIcon toolbarIcon(UiAssets::Glyph glyph, const char* ink) {
+    return UiAssets::controlIcon(glyph, StyleTokens::Colors::fromHex(ink),
+                                 StyleTokens::Controls::kIconSize);
 }
+
+class SceneComboBox final : public QComboBox {
+public:
+    explicit SceneComboBox(QWidget* parent)
+        : QComboBox(parent),
+          m_arrow(toolbarIcon(UiAssets::Glyph::ChevronDown,
+                              StyleTokens::Colors::kTextSecondary)) {}
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QStylePainter painter(this);
+        painter.setPen(palette().color(QPalette::Text));
+        QStyleOptionComboBox option;
+        initStyleOption(&option);
+        const QRect arrowSlot = style()->subControlRect(
+            QStyle::CC_ComboBox, &option, QStyle::SC_ComboBoxArrow, this);
+
+        // The scene picker uses the same arrow on each platform, while Qt
+        // continues to own popup placement, selection and keyboard events.
+        option.subControls &= ~QStyle::SC_ComboBoxArrow;
+        painter.drawComplexControl(QStyle::CC_ComboBox, option);
+        painter.drawControl(QStyle::CE_ComboBoxLabel, option);
+        const QSize iconSize(StyleTokens::Controls::kIconSize,
+                             StyleTokens::Controls::kIconSize);
+        const QRect arrowRect = QStyle::alignedRect(
+            layoutDirection(), Qt::AlignCenter, iconSize, arrowSlot);
+        m_arrow.paint(&painter, arrowRect, Qt::AlignCenter,
+                      isEnabled() ? QIcon::Normal : QIcon::Disabled);
+    }
+
+private:
+    QIcon m_arrow;
+};
+
+class ProjectSummaryLabel final : public QLabel {
+public:
+    using QLabel::QLabel;
+
+protected:
+    void paintEvent(QPaintEvent*) override {
+        QStylePainter painter(this);
+        const QRect textRect = contentsRect();
+        const QString visible = fontMetrics().elidedText(
+            text(), Qt::ElideRight, textRect.width());
+        painter.drawItemText(textRect, Qt::AlignVCenter | Qt::AlignLeading,
+                             palette(), isEnabled(), visible,
+                             QPalette::WindowText);
+    }
+};
 
 }  // namespace
 
@@ -56,11 +83,12 @@ Toolbar::Toolbar(QWidget* parent)
 
 void Toolbar::setupUI() {
     setObjectName(QStringLiteral("mainToolbar"));
-    setFixedHeight(64);
+    setAttribute(Qt::WA_StyledBackground);
+    setFixedHeight(60);
 
     auto* layout = new QHBoxLayout(this);
-    layout->setContentsMargins(18, 0, 14, 0);
-    layout->setSpacing(10);
+    layout->setContentsMargins(16, 0, 12, 0);
+    layout->setSpacing(StyleTokens::Spacing::kBase);
 
     auto* logo = new QLabel(this);
     logo->setObjectName(QStringLiteral("brandLogo"));
@@ -69,38 +97,28 @@ void Toolbar::setupUI() {
     logo->setAlignment(Qt::AlignCenter);
     layout->addWidget(logo);
 
-    auto* brand = new QWidget(this);
-    brand->setObjectName(QStringLiteral("brandBlock"));
-    brand->setFixedWidth(142);
-    auto* brandLayout = new QVBoxLayout(brand);
-    brandLayout->setContentsMargins(0, 8, 0, 7);
-    brandLayout->setSpacing(1);
-    auto* brandName = new QLabel(QStringLiteral("Nebulens"), brand);
+    auto* brandName = new QLabel(QStringLiteral("Nebulens"), this);
     brandName->setObjectName(QStringLiteral("brandName"));
-    brandLayout->addWidget(brandName);
-    auto* brandTag = new QLabel(
-        QCoreApplication::translate("Nebulens", "星空影像工作台"), brand);
-    brandTag->setObjectName(QStringLiteral("brandTag"));
-    brandLayout->addWidget(brandTag);
-    layout->addWidget(brand);
+    layout->addWidget(brandName);
+    layout->addSpacing(6);
 
     auto* divider = new QFrame(this);
     divider->setObjectName(QStringLiteral("toolbarVerticalDivider"));
-    divider->setFixedSize(1, 30);
+    divider->setFixedSize(1, 22);
     layout->addWidget(divider);
 
-    auto* modeBlock = new QWidget(this);
-    auto* modeLayout = new QVBoxLayout(modeBlock);
-    modeLayout->setContentsMargins(0, 7, 0, 6);
-    modeLayout->setSpacing(2);
     auto* modeLabel = new QLabel(
-        QCoreApplication::translate("Nebulens", "模式 / 处理场景"),
-        modeBlock);
-    modeLabel->setObjectName(QStringLiteral("toolbarKicker"));
-    modeLayout->addWidget(modeLabel);
-    m_sceneCombo = new QComboBox(modeBlock);
+        QCoreApplication::translate("Nebulens", "场景"), this);
+    modeLabel->setObjectName(QStringLiteral("toolbarSceneLabel"));
+    layout->addWidget(modeLabel);
+    m_sceneCombo = new SceneComboBox(this);
     m_sceneCombo->setObjectName(QStringLiteral("toolbarSceneCombo"));
-    m_sceneCombo->setFixedWidth(154);
+    m_sceneCombo->setMinimumWidth(156);
+    m_sceneCombo->setSizePolicy(QSizePolicy::Fixed, QSizePolicy::Fixed);
+    m_sceneCombo->setSizeAdjustPolicy(QComboBox::AdjustToContents);
+    m_sceneCombo->setFocusPolicy(Qt::StrongFocus);
+    m_sceneCombo->setCursor(Qt::PointingHandCursor);
+    modeLabel->setBuddy(m_sceneCombo);
     m_sceneCombo->addItem(QCoreApplication::translate("Nebulens", "单张精修"),
                           static_cast<int>(ProcessingScene::SingleFrame));
     m_sceneCombo->addItem(QCoreApplication::translate("Nebulens", "银河星景"),
@@ -119,50 +137,37 @@ void Toolbar::setupUI() {
                 emit sceneChanged(static_cast<ProcessingScene>(
                     m_sceneCombo->itemData(index).toInt()));
             });
-    modeLayout->addWidget(m_sceneCombo);
-    layout->addWidget(modeBlock);
+    layout->addWidget(m_sceneCombo);
+    layout->addSpacing(6);
 
-    m_projectSummary = new QLabel(QCoreApplication::translate("Nebulens", "银河星景 · 等待素材"), this);
+    m_projectSummary = new ProjectSummaryLabel(
+        QCoreApplication::translate("Nebulens", "拖入 RAW 开始"), this);
     m_projectSummary->setObjectName(QStringLiteral("toolbarProjectSummary"));
+    m_projectSummary->setTextFormat(Qt::PlainText);
     m_projectSummary->setSizePolicy(QSizePolicy::Ignored,
                                     QSizePolicy::Preferred);
     layout->addWidget(m_projectSummary, 1);
 
-
     m_exportResultBtn = createActionButton(
-        toolbarIcon(UiAssets::Glyph::Export,
-                    StyleTokens::Colors::kTextSecondary,
-                    StyleTokens::Colors::kTextPrimary),
-        tr("导出"), StyleTokens::Properties::kSecondaryButton);
+        toolbarIcon(UiAssets::Glyph::Export, StyleTokens::Colors::kTextPrimary),
+        tr("另存一份"), StyleTokens::Properties::kSecondaryButton);
+    m_exportResultBtn->setObjectName(QStringLiteral("projectSaveCopyButton"));
     m_exportResultBtn->setToolTip(tr("导出当前处理结果"));
-    m_exportResultBtn->setAccessibleName(tr("导出结果"));
     connect(m_exportResultBtn, &QPushButton::clicked, this,
             &Toolbar::exportResultClicked);
 
     m_startProcessBtn = createActionButton(
-        toolbarIcon(UiAssets::Glyph::Play,
-                    StyleTokens::Colors::kActionText,
-                    StyleTokens::Colors::kActionText),
-        tr("开始处理"), StyleTokens::Properties::kPrimary);
-    m_startProcessBtn->setToolTip(tr("使用当前参数开始处理"));
-    m_startProcessBtn->setAccessibleName(tr("开始处理"));
+        toolbarIcon(UiAssets::Glyph::Play, StyleTokens::Colors::kActionText),
+        tr("处理并保存"), StyleTokens::Properties::kPrimary);
+    m_startProcessBtn->setObjectName(QStringLiteral("projectProcessButton"));
+    m_startProcessBtn->setToolTip(tr("使用当前参数处理并保存"));
     connect(m_startProcessBtn, &QPushButton::clicked, this,
             &Toolbar::startProcessClicked);
     layout->addWidget(m_exportResultBtn);
     layout->addWidget(m_startProcessBtn);
 
-    m_processGlow = new QGraphicsDropShadowEffect(m_startProcessBtn);
-    m_processGlow->setBlurRadius(18.0);
-    QColor glow = StyleTokens::Colors::fromHex(
-        StyleTokens::Colors::kAccent);
-    glow.setAlpha(80);
-    m_processGlow->setColor(glow);
-    m_processGlow->setOffset(0, 0);
-    m_startProcessBtn->setGraphicsEffect(m_processGlow);
-
     m_overflowBtn = createIconButton(toolbarIcon(
-        UiAssets::Glyph::More, StyleTokens::Colors::kTextSecondary,
-        StyleTokens::Colors::kTextPrimary), tr("更多"));
+        UiAssets::Glyph::More, StyleTokens::Colors::kTextSecondary), tr("更多"));
     connect(m_overflowBtn, &QPushButton::clicked, this,
             &Toolbar::showOverflowMenu);
     layout->addWidget(m_overflowBtn);
@@ -239,50 +244,32 @@ void Toolbar::enableExport(bool enabled) {
 
 void Toolbar::setProcessing(bool processing) {
     m_processing = processing;
-    m_progress = 0;
-    if (m_startProcessBtn) {
-        if (processing) {
-            m_startProcessBtn->setText(tr("取消处理"));
-            m_startProcessBtn->setIcon(toolbarIcon(
-                UiAssets::Glyph::Stop, StyleTokens::Colors::kTextPrimary,
-                StyleTokens::Colors::kTextPrimary));
-            m_startProcessBtn->setToolTip(tr("取消当前处理任务"));
-            m_startProcessBtn->setAccessibleName(tr("取消处理"));
-            setButtonVariant(m_startProcessBtn,
-                             StyleTokens::Properties::kSecondaryButton);
-            if (m_processGlow) {
-                QColor active = StyleTokens::Colors::fromHex(
-                    StyleTokens::Colors::kOk);
-                active.setAlpha(72);
-                m_processGlow->setColor(active);
-            }
-        } else {
-            m_startProcessBtn->setText(tr("开始处理"));
-            m_startProcessBtn->setIcon(toolbarIcon(
-                UiAssets::Glyph::Play, StyleTokens::Colors::kActionText,
-                StyleTokens::Colors::kActionText));
-            m_startProcessBtn->setToolTip(tr("使用当前参数开始处理"));
-            m_startProcessBtn->setAccessibleName(tr("开始处理"));
-            setButtonVariant(m_startProcessBtn,
-                             StyleTokens::Properties::kPrimary);
-            if (m_processGlow) {
-                QColor idle = StyleTokens::Colors::fromHex(
-                    StyleTokens::Colors::kAccent);
-                idle.setAlpha(80);
-                m_processGlow->setColor(idle);
-            }
-        }
+    if (processing) {
+        m_startProcessBtn->setIcon(toolbarIcon(
+            UiAssets::Glyph::Stop, StyleTokens::Colors::kTextPrimary));
+        m_startProcessBtn->setToolTip(tr("取消当前处理任务"));
+        setButtonVariant(m_startProcessBtn,
+                         StyleTokens::Properties::kSecondaryButton);
+        setProgress(0);
+    } else {
+        m_startProcessBtn->setText(tr("处理并保存"));
+        m_startProcessBtn->setIcon(toolbarIcon(
+            UiAssets::Glyph::Play, StyleTokens::Colors::kActionText));
+        m_startProcessBtn->setToolTip(tr("使用当前参数处理并保存"));
+        m_startProcessBtn->setAccessibleName(QString());
+        setButtonVariant(m_startProcessBtn,
+                         StyleTokens::Properties::kPrimary);
     }
     updateButtonStates();
 }
 
 void Toolbar::setProgress(int value) {
-    m_progress = std::clamp(value, 0, 100);
     if (!m_processing || !m_startProcessBtn) return;
+    const int progress = std::clamp(value, 0, 100);
     m_startProcessBtn->setText(
-        tr("正在处理 %1%").arg(m_progress));
+        tr("取消处理 · %1%").arg(progress));
     m_startProcessBtn->setAccessibleName(
-        tr("取消处理，当前进度 %1%").arg(m_progress));
+        tr("取消处理，当前进度 %1%").arg(progress));
 }
 
 void Toolbar::setProjectSummary(const QString& summary) {
@@ -303,9 +290,7 @@ void Toolbar::updateButtonStates() {
     if (m_startProcessBtn) {
         // During processing this remains enabled and emits the same signal;
         // MainWindow owns cancellation and task lifetime.
-        const bool enabled = m_processing || m_canProcess;
-        m_startProcessBtn->setEnabled(enabled);
-        if (m_processGlow) m_processGlow->setEnabled(enabled);
+        m_startProcessBtn->setEnabled(m_processing || m_canProcess);
     }
     if (m_exportResultBtn) {
         m_exportResultBtn->setEnabled(m_canExport && !m_processing);

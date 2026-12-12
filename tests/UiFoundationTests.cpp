@@ -160,8 +160,8 @@ int main(int argc, char* argv[]) {
     QApplication::processEvents();
     success &= require(
         rail.width() == StyleTokens::Layout::kWorkflowRailWidth &&
-            rail.currentStage() == WorkflowStage::Adjustment,
-        "Workflow rail should use the instrument layout and default stage");
+            rail.currentStage() == WorkflowStage::Assets,
+        "A fresh workbench should open on Assets before adjustments");
     const auto workflowButtons = rail.findChildren<QAbstractButton*>();
     success &= require(
         std::count_if(workflowButtons.begin(), workflowButtons.end(),

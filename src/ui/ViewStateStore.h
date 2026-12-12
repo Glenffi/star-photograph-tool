@@ -1,6 +1,7 @@
 #pragma once
 
 #include <QHash>
+#include <QPointF>
 #include <QString>
 #include <QtGlobal>
 
@@ -29,6 +30,7 @@ public:
         ComparisonMode comparisonMode = ComparisonMode::After;
         double splitPosition = 0.5;
         bool maskOverlayVisible = false;
+        std::optional<QPointF> normalizedCenter;
     };
 
     static constexpr qsizetype DefaultCapacity = 50;

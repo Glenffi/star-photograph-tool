@@ -22,7 +22,7 @@ class ExportWorker : public QThread {
     Q_OBJECT
 
 public:
-    ExportWorker(std::shared_ptr<std::vector<uint16_t>> image,
+    ExportWorker(std::shared_ptr<const std::vector<uint16_t>> image,
                  int width, int height, QString path,
                  ImageExporter::Format format,
                  QObject* parent = nullptr);
@@ -37,7 +37,7 @@ protected:
     void run() override;
 
 private:
-    std::shared_ptr<std::vector<uint16_t>> m_image;
+    std::shared_ptr<const std::vector<uint16_t>> m_image;
     int m_width = 0;
     int m_height = 0;
     QString m_preferredPath;

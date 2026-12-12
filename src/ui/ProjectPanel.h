@@ -2,6 +2,7 @@
 
 #include "ProcessingScene.h"
 
+#include <QHash>
 #include <QWidget>
 #include <QStringList>
 #include <QPixmap>
@@ -18,7 +19,6 @@ class QAction;
 class QLabel;
 class QEnterEvent;
 class QFocusEvent;
-class QGraphicsOpacityEffect;
 class QKeyEvent;
 class QPaintEvent;
 class QResizeEvent;
@@ -37,6 +37,7 @@ struct FileItem {
     bool isReferenceFrame = false;
     bool isExcluded = false;
     bool hasThumbnail = false;
+    bool thumbnailFailed = false;
     bool metadataLoaded = false;
     bool metadataFailed = false;
 };
@@ -47,9 +48,11 @@ public:
     explicit FileCard(const FileItem& item, QWidget* parent = nullptr);
     void updateFromItem(const FileItem& item);
     void setSelected(bool selected);
+    void setAutomaticReference(bool active);
 
 signals:
     void clicked();
+    void browseRequested(int offset);
 
 protected:
     void mousePressEvent(QMouseEvent* event) override;
@@ -64,17 +67,18 @@ protected:
 private:
     void updateStyle();
     void updateElidedName();
+    void layoutStatus();
     bool m_selected = false;
     bool m_hovered = false;
     bool m_isReference = false;
+    bool m_isAutomaticReference = false;
     bool m_isExcluded = false;
     QString m_fileName;
-    QLabel* m_thumbnailLabel = nullptr;
+    QString m_metadata;
+    QPixmap m_thumbnail;
+    bool m_thumbnailFailed = false;
     QLabel* m_nameLabel = nullptr;
-    QLabel* m_metaLabel = nullptr;
     QLabel* m_statusLabel = nullptr;
-    QWidget* m_referenceDot = nullptr;
-    QGraphicsOpacityEffect* m_opacityEffect = nullptr;
 };
 
 class ProjectPanel : public QWidget {
@@ -90,6 +94,7 @@ public:
     bool undoLastRemoval();
     void setReferenceFrame(const QString& filePath);
     void setReferenceFrame(int index);
+    void setAutomaticReference(const QString& path);
     void setScene(ProcessingScene scene);
     ProcessingScene currentScene() const;
     void setEditingEnabled(bool enabled);
@@ -134,7 +139,6 @@ private slots:
 protected:
     void dragEnterEvent(QDragEnterEvent* event) override;
     void dropEvent(QDropEvent* event) override;
-    void resizeEvent(QResizeEvent* event) override;
 
 private:
     void setupUI();
@@ -147,10 +151,9 @@ private:
     void removeAt(int index);
     void toggleExclusionAt(int index);
     void updateCard(int index);
-    void updateCardSelection(int index);
-    void updateAllCardStyles();
     void updateBottomBar();
     int findIndexByPath(const QString& filePath) const;
+    void reindexFilesFrom(int first);
     void showFileList();
     void showEmptyState();
     void setCurrentIndex(int index);
@@ -187,8 +190,10 @@ private:
     // 数据
     ThumbnailGenerator* m_thumbnailGen = nullptr;
     QList<FileItem> m_fileItems;
+    QHash<QString, int> m_fileIndices;
     QList<FileCard*> m_cards;
     QStringList m_pendingThumbnailPaths;
+    QString m_automaticReferencePath;
     ProcessingScene m_scene = ProcessingScene::Nightscape;
     bool m_editingEnabled = true;
     std::optional<FileItem> m_lastRemovedItem;

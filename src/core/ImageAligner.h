@@ -139,6 +139,10 @@ public:
                            const AlignmentTransform& t,
                            std::vector<uint16_t>& dst);
 
+    // Check the input shape and inverse transform without allocating or resampling pixels.
+    bool canApplyTransformRgb(size_t valueCount, int width, int height,
+                              const AlignmentTransform& transform) const;
+
     /**
      * Applies geometric alignment and lateral chromatic correction in one
      * interpolation pass. Green follows the ordinary inverse transform; red

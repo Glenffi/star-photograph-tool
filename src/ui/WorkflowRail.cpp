@@ -8,7 +8,6 @@
 #include <QFocusEvent>
 #include <QFont>
 #include <QLabel>
-#include <QLinearGradient>
 #include <QPainter>
 #include <QPaintEvent>
 #include <QVBoxLayout>
@@ -17,19 +16,15 @@
 
 namespace {
 
-struct StageText {
-    const char* number;
-    const char* source;
+constexpr std::array<const char*, 6> kStageLabels{
+    QT_TRANSLATE_NOOP("Nebulens", "素材"),
+    QT_TRANSLATE_NOOP("Nebulens", "校准"),
+    QT_TRANSLATE_NOOP("Nebulens", "对齐"),
+    QT_TRANSLATE_NOOP("Nebulens", "合成"),
+    QT_TRANSLATE_NOOP("Nebulens", "调整"),
+    QT_TRANSLATE_NOOP("Nebulens", "输出")
 };
-
-constexpr std::array<StageText, 6> kStageText{{
-    {"01", QT_TRANSLATE_NOOP("Nebulens", "素材")},
-    {"02", QT_TRANSLATE_NOOP("Nebulens", "校准")},
-    {"03", QT_TRANSLATE_NOOP("Nebulens", "对齐")},
-    {"04", QT_TRANSLATE_NOOP("Nebulens", "合成")},
-    {"05", QT_TRANSLATE_NOOP("Nebulens", "调整")},
-    {"06", QT_TRANSLATE_NOOP("Nebulens", "输出")}
-}};
+constexpr int kRailInset = 6;
 
 int stageIndex(WorkflowStage stage) {
     return std::clamp(static_cast<int>(stage), 0, 5);
@@ -40,19 +35,18 @@ int stageIndex(WorkflowStage stage) {
 class WorkflowStageButton final : public QAbstractButton {
 public:
     WorkflowStageButton(WorkflowStage stage, QWidget* parent)
-        : QAbstractButton(parent), m_stage(stage) {
+        : QAbstractButton(parent) {
         setCheckable(true);
         setCursor(Qt::PointingHandCursor);
         setFocusPolicy(Qt::StrongFocus);
-        setFixedSize(76, 57);
-        const StageText& text = kStageText[stageIndex(stage)];
+        setFixedSize(StyleTokens::Layout::kWorkflowRailWidth - kRailInset * 2,
+                     44);
         const QString label = QCoreApplication::translate(
-            "Nebulens", text.source);
+            "Nebulens", kStageLabels[stageIndex(stage)]);
+        setText(label);
         setAccessibleName(label);
         setToolTip(label);
     }
-
-    WorkflowStage stage() const { return m_stage; }
 
     void setComplete(bool complete) {
         if (m_complete == complete) return;
@@ -97,102 +91,58 @@ protected:
     }
 
     void paintEvent(QPaintEvent*) override {
+        using namespace StyleTokens::Colors;
+
         QPainter painter(this);
         painter.setRenderHint(QPainter::Antialiasing, true);
-        const QRectF body = QRectF(rect()).adjusted(1.0, 1.0, -1.0, -1.0);
+        const QRectF body = QRectF(rect()).adjusted(0.5, 0.5, -0.5, -0.5);
+        constexpr int radius = StyleTokens::Radius::kMedium;
 
-        if (isChecked()) {
-            QLinearGradient fill(body.topLeft(), body.topRight());
-            QColor start = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kAccent);
-            start.setAlpha(72);
-            QColor end = start;
-            end.setAlpha(5);
-            fill.setColorAt(0.0, start);
-            fill.setColorAt(1.0, end);
-            painter.setBrush(fill);
-            QColor border = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kAccent);
-            border.setAlpha(142);
-            painter.setPen(QPen(border, 1.0));
-            painter.drawRoundedRect(body, 6.0, 6.0);
-
-            QColor glow = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kAccentStrong);
-            for (int width = 7; width >= 1; width -= 2) {
-                glow.setAlpha(18 + (7 - width) * 7);
-                painter.setPen(QPen(glow, width, Qt::SolidLine,
-                                    Qt::RoundCap));
-                painter.drawLine(QPointF(1.5, 12.0),
-                                 QPointF(1.5, height() - 12.0));
-            }
+        if (isChecked() || isDown()) {
+            painter.setBrush(fromHex(kBackgroundOverlay));
+            painter.setPen(QPen(fromHex(kLineStrong), 1.0));
+            painter.drawRoundedRect(body, radius, radius);
         } else if (m_hovered) {
-            QColor hover = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kBackgroundOverlay);
-            hover.setAlpha(150);
             painter.setPen(Qt::NoPen);
-            painter.setBrush(hover);
-            painter.drawRoundedRect(body, 6.0, 6.0);
+            painter.setBrush(fromHex(kBackgroundRaised));
+            painter.drawRoundedRect(body, radius, radius);
         }
 
-        const StageText& text = kStageText[stageIndex(m_stage)];
-        const QColor primary = isChecked()
-            ? StyleTokens::Colors::fromHex(StyleTokens::Colors::kAccentStrong)
-            : StyleTokens::Colors::fromHex(
-                  m_hovered ? StyleTokens::Colors::kTextPrimary
-                            : StyleTokens::Colors::kTextSecondary);
-        const QColor faint = StyleTokens::Colors::fromHex(
-            StyleTokens::Colors::kTextFaint);
+        if (isChecked()) {
+            painter.setPen(QPen(fromHex(kAccent), 2.0, Qt::SolidLine,
+                                Qt::RoundCap));
+            painter.drawLine(QPointF(2.5, 10.5),
+                             QPointF(2.5, height() - 10.5));
+        }
 
-        QFont numberFont = font();
-        QString monoFamily = StyleTokens::Typography::monoFontFamily();
-        monoFamily.remove(QLatin1Char('"'));
-        numberFont.setFamily(monoFamily);
-        numberFont.setPixelSize(8);
-        painter.setFont(numberFont);
-        painter.setPen(isChecked() ? primary : faint);
-        painter.drawText(QRect(8, 0, 20, height()), Qt::AlignVCenter,
-                         QString::fromLatin1(text.number));
+        QFont label = font();
+        label.setPixelSize(StyleTokens::Typography::kRailLabelSize);
+        label.setWeight(QFont::Medium);
+        painter.setFont(label);
+        painter.setPen(fromHex(isChecked() ? kAccentStrong : kTextPrimary));
+        painter.drawText(rect().adjusted(9, 0, -5, 0),
+                         Qt::AlignLeading | Qt::AlignVCenter, text());
 
-        const QString localizedLabel = QCoreApplication::translate(
-            "Nebulens", text.source);
-        QFont labelFont = font();
-        labelFont.setPixelSize(localizedLabel.size() > 6 ? 8 : 11);
-        labelFont.setWeight(QFont::DemiBold);
-        painter.setFont(labelFont);
-        painter.setPen(primary);
-        painter.drawText(QRect(27, 18, 46, 20),
-                         Qt::AlignLeft | Qt::AlignVCenter,
-                         localizedLabel);
-
-        QColor dot = StyleTokens::Colors::fromHex(
-            StyleTokens::Colors::kTextFaint);
+        QColor dot = fromHex(kTextDisabled);
         if (m_warning) {
-            dot = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kWarning);
+            dot = fromHex(kWarning);
         } else if (m_complete) {
-            dot = StyleTokens::Colors::fromHex(StyleTokens::Colors::kOk);
+            dot = fromHex(kOk);
         } else if (isChecked()) {
-            dot = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kAccentStrong);
+            dot = fromHex(kAccentStrong);
         }
         painter.setPen(Qt::NoPen);
         painter.setBrush(dot);
-        painter.drawEllipse(QRectF(width() - 10.0, 7.0, 4.0, 4.0));
+        painter.drawEllipse(QRectF(width() - 11.0, 6.0, 5.0, 5.0));
 
         if (hasFocus() && m_keyboardFocus) {
-            QColor focus = StyleTokens::Colors::fromHex(
-                StyleTokens::Colors::kAccentStrong);
-            focus.setAlpha(180);
             painter.setBrush(Qt::NoBrush);
-            painter.setPen(QPen(focus, 1.0));
-            painter.drawRoundedRect(body.adjusted(1.0, 1.0, -1.0, -1.0),
-                                    5.0, 5.0);
+            painter.setPen(QPen(fromHex(kAccentStrong), 1.0));
+            painter.drawRoundedRect(body, radius, radius);
         }
     }
 
 private:
-    WorkflowStage m_stage;
     bool m_hovered = false;
     bool m_complete = false;
     bool m_warning = false;
@@ -205,17 +155,20 @@ WorkflowRail::WorkflowRail(QWidget* parent) : QWidget(parent) {
 
 void WorkflowRail::setupUi() {
     setObjectName(QStringLiteral("workflowRail"));
-    setFixedWidth(96);
+    setAttribute(Qt::WA_StyledBackground);
+    setFixedWidth(StyleTokens::Layout::kWorkflowRailWidth);
 
     auto* layout = new QVBoxLayout(this);
-    layout->setContentsMargins(10, 14, 10, 10);
-    layout->setSpacing(7);
+    layout->setContentsMargins(kRailInset, 15, kRailInset, 10);
+    layout->setSpacing(StyleTokens::Spacing::kMicro);
 
     auto* kicker = new QLabel(
         QCoreApplication::translate("Nebulens", "工作流"), this);
-    kicker->setObjectName(QStringLiteral("workflowKicker"));
-    kicker->setAlignment(Qt::AlignCenter);
+    kicker->setObjectName(QStringLiteral("workflowHeading"));
+    kicker->setContentsMargins(9, 0, 0, 0);
+    kicker->setAlignment(Qt::AlignLeading | Qt::AlignVCenter);
     layout->addWidget(kicker);
+    layout->addSpacing(5);
 
     for (int index = 0; index < static_cast<int>(m_buttons.size()); ++index) {
         const auto stage = static_cast<WorkflowStage>(index);

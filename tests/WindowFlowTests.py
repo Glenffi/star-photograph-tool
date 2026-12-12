@@ -21,6 +21,9 @@ def main():
         home.mkdir()
         write_dng(root / "first.dng", capture_second=10, shift=0, orientation=1)
         write_dng(root / "second.dng", capture_second=12, shift=5, orientation=1)
+        for index in range(3):
+            write_dng(root / f"ground-{index}.dng", capture_second=index + 1,
+                      shift=0, orientation=1, with_stars=False)
         (root / "retired.nebprint").write_text("retired file type\n", encoding="ascii")
         env = dict(os.environ, HOME=str(home), CFFIXED_USER_HOME=str(home),
                    USERPROFILE=str(home), XDG_CONFIG_HOME=str(home / "config"),

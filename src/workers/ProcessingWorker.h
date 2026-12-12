@@ -65,6 +65,7 @@ public:
         int timelapseStrength = 80;
         int timelapseMotionProtection = 75;
         bool timelapseProtectGround = true;
+        bool allowGroundOnlyTimelapse = false;
         int starTrailCometStrength = 0;
         bool starTrailReverse = false;
         bool starTrailProtectGround = true;
@@ -186,6 +187,15 @@ public:
     }
     double skyGroundSkyFraction() const { return m_skyGroundSkyFraction; }
     QString skyGroundMaskSource() const { return m_skyGroundMaskSource; }
+    // One entry per saved output, in chronological order. Includes only
+    // resampled neighbors used in an enabled sky denoise window.
+    const std::vector<int>& timelapseSkyNeighborCounts() const {
+        return m_timelapseSkyNeighborCounts;
+    }
+    bool timelapseGroundProtectionDegraded() const {
+        return m_timelapseGroundProtectionDegraded;
+    }
+    bool needsGroundOnlyConfirmation() const { return m_needsGroundOnlyConfirmation; }
     uint64_t timelapseMotionProtectedPixelEvaluations() const {
         return m_timelapseMotionProtectedPixelEvaluations;
     }
@@ -291,6 +301,9 @@ private:
     ChromaticAberrationStats m_chromaticAberrationStats;
     double m_skyGroundSkyFraction = 0.0;
     QString m_skyGroundMaskSource;
+    std::vector<int> m_timelapseSkyNeighborCounts;
+    bool m_timelapseGroundProtectionDegraded = false;
+    bool m_needsGroundOnlyConfirmation = false;
     uint64_t m_timelapseMotionProtectedPixelEvaluations = 0;
     int m_timelapseFlickerCorrectedFrames = 0;
     double m_timelapseMaximumFlickerGainChange = 0.0;

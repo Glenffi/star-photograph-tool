@@ -8,33 +8,33 @@
 namespace StyleTokens {
 
 namespace Colors {
-inline constexpr char kBackgroundCanvas[] = "#090B0C";
-inline constexpr char kBackgroundBase[] = "#1C2021";
-inline constexpr char kBackgroundRaised[] = "#232728";
-inline constexpr char kBackgroundOverlay[] = "#2B3031";
-inline constexpr char kBackgroundScrim[] = "#070909D9";
+inline constexpr char kBackgroundCanvas[] = "#111213";
+inline constexpr char kBackgroundBase[] = "#202123";
+inline constexpr char kBackgroundRaised[] = "#262729";
+inline constexpr char kBackgroundOverlay[] = "#303134";
+inline constexpr char kBackgroundScrim[] = "#0D0E10D9";
 
-inline constexpr char kLineSubtle[] = "#303536";
-inline constexpr char kLineStrong[] = "#414849";
+inline constexpr char kLineSubtle[] = "#303235";
+inline constexpr char kLineStrong[] = "#45474B";
 
-inline constexpr char kTextPrimary[] = "#EBE7DE";
+inline constexpr char kTextPrimary[] = "#E9E6E0";
 // Both secondary roles retain WCAG AA contrast against kBackgroundBase.
-inline constexpr char kTextSecondary[] = "#B7B4AC";
-inline constexpr char kTextFaint[] = "#92958F";
-inline constexpr char kTextDisabled[] = "#787D77";
+inline constexpr char kTextSecondary[] = "#B8B5AF";
+inline constexpr char kTextFaint[] = "#999792";
+inline constexpr char kTextDisabled[] = "#7C7C78";
 
 // Neutral annotations are painted directly over photographs, not on the toolbar.
 inline constexpr char kPhotoInk[] = "#F5F5F5";
 inline constexpr char kPhotoBadge[] = "#242424";
 
-inline constexpr char kAccent[] = "#C99E5D";
-inline constexpr char kAccentStrong[] = "#E1BA78";
-inline constexpr char kAccentDim[] = "#6B5638";
+inline constexpr char kAccent[] = "#BC986A";
+inline constexpr char kAccentStrong[] = "#DAB98F";
+inline constexpr char kAccentDim[] = "#65523B";
 
-inline constexpr char kAction[] = "#C99E5D";
-inline constexpr char kActionHover[] = "#E1BA78";
-inline constexpr char kActionPressed[] = "#AD7F43";
-inline constexpr char kActionText[] = "#191713";
+inline constexpr char kAction[] = "#CAA779";
+inline constexpr char kActionHover[] = "#DAB98F";
+inline constexpr char kActionPressed[] = "#B18B5B";
+inline constexpr char kActionText[] = "#1A1714";
 
 inline constexpr char kOk[] = "#78A8A2";
 inline constexpr char kWarning[] = "#D0A15C";
@@ -58,7 +58,7 @@ inline constexpr int kCanvasPadding = 24;
 
 namespace Layout {
 inline constexpr int kWorkflowRailWidth = 96;
-inline constexpr int kFilmstripHeight = 112;
+inline constexpr int kFilmstripHeight = 100;
 inline constexpr int kLeftPanelWidth = 112;
 inline constexpr int kLeftPanelMinimumWidth = 96;
 inline constexpr int kLeftPanelMaximumWidth = 140;
@@ -86,7 +86,7 @@ inline constexpr int kButtonHorizontalPadding = 14;
 inline constexpr int kInputHorizontalPadding = 8;
 inline constexpr int kCheckIndicatorSize = 14;
 inline constexpr int kSliderTrackHeight = 2;
-inline constexpr int kSliderHandleSize = 12;
+inline constexpr int kSliderHandleSize = 10;
 inline constexpr int kSliderValueWidth = 54;
 inline constexpr int kToggleWidth = 32;
 inline constexpr int kToggleHeight = 18;
@@ -107,6 +107,7 @@ inline constexpr int kBodyLineHeight = 19;
 inline constexpr int kCaptionSize = 11;
 inline constexpr int kCaptionWeight = 400;
 inline constexpr int kCaptionLineHeight = 16;
+inline constexpr int kRailLabelSize = 12;
 inline constexpr int kMonoSize = 12;
 inline constexpr int kMonoWeight = 400;
 inline constexpr int kMonoLineHeight = 17;
